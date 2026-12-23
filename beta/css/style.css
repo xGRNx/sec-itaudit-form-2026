@@ -317,3 +317,13 @@ body.drawer-open #toasts { right: auto; left: 16px; }
 .card.presubmit p { margin: 4px 0; }
 .kpi.kpi-na .kpi-v { color: #5a636e; font-size: 13pt; }
 .rep-warn.strong { background: #fbe7e5; border-color: #efc2bd; color: #7a1c16; }
+
+/* v2.4 beta.2 — ระบบที่ควรอยู่ในขอบเขต (แท็บ 3) */
+.type-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 6px 18px; margin: 10px 0; }
+.type-list label { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; }
+.type-list input { margin-top: 5px; flex: none; }
+.rec-note { margin: 5px 0 0; padding: 4px 8px; border-left: 3px solid var(--accent); background: #eef5fa; font-size: 12px; line-height: 1.45; }
+.type-list .small { white-space: nowrap; }
+.rec-desc + .rec-desc { margin-top: 6px; }
+.miss-row { display: grid; grid-template-columns: minmax(200px, 1fr) minmax(200px, 1.2fr) auto; gap: 12px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); }
+@media (max-width: 860px) { .miss-row, .type-list { grid-template-columns: 1fr; } }

@@ -11,7 +11,7 @@
 (() => {
   const T = TEMPLATE;
   const SCHEMA_VERSION = 1;
-  const APP_VERSION = '2.4.0-beta.1';
+  const APP_VERSION = '2.4.0-beta.2';
 
   // ---------------- state ----------------
   let wb = null;          // workbook ต้นฉบับ (อยู่ในหน่วยความจำ)
@@ -36,7 +36,12 @@
   let leaveViaNext = false;   // ออกจาก sheet ด้วยปุ่ม "ถัดไป →" → แจ้งข้อที่ค้าง
 
   function freshState() {
-    return { cells: {}, findings: [], notes: {}, report: freshReportSettings() };
+    return { cells: {}, findings: [], notes: {}, report: freshReportSettings(), scope: freshScopeInfo() };
+  }
+  /** ข้อมูลประกอบแท็บ 3 ที่แบบฟอร์มไม่มีช่องให้กรอก (เก็บใน JSON เท่านั้น)
+   *  types = ประเภทธุรกิจที่เลือก · auto = ชื่อระบบที่แอปเติมให้ · reasons = เหตุผลที่ไม่นำระบบแนะนำเข้าขอบเขต */
+  function freshScopeInfo() {
+    return { types: [], auto: [], reasons: {} };
   }
   function freshReportSettings() {
     return { docCode: '', reportRef: '', asOf: '', includeNotes: false };
@@ -203,6 +208,25 @@
     }
     t.scopeExamples = [];
     for (const r of SC.exampleRows) t.scopeExamples.push(await Promise.all(SC.cols.map(c => val(SC.sheet, c.col + r).then(clean))));
+
+    // --- 3.1 Critical Systems: ระบบที่ "ควร" อยู่ในขอบเขต แยกตามประเภทธุรกิจ (อ่านจากแบบฟอร์มโดยตรง) ---
+    const CS = T.criticalSystems;
+    t.scopeTypes = [];
+    if (workbook.sheets[CS.sheet]) {
+      const options = (t.scopeCols.find(c => c.col === CS.targetCol) || {}).options || [];
+      for (const r of CS.rows) {
+        const name = clean(await val(CS.sheet, CS.typeCol + r)).replace(/\s+/g, ' ');
+        const system = clean(await val(CS.sheet, CS.systemCol + r));
+        if (!name || !system) continue;
+        let type = t.scopeTypes.find(x => x.name === name);
+        if (!type) t.scopeTypes.push(type = { name, systems: [], notes: [] });
+        const item = { system, ref: `${CS.sheet}!${CS.systemCol}${r}`, desc: clean(await val(CS.sheet, CS.descCol + r)) };
+        // ใช้ข้อความตาม dropdown ของแบบฟอร์ม (บางแถวใน 3.1 มีช่องว่างท้ายคำต่างจาก dropdown เช่น B10)
+        const option = options.find(o => clean(o) === system);
+        if (option !== undefined) type.systems.push(Object.assign(item, { option }));
+        else type.notes.push(item);   // เช่น "ธุรกิจอื่น ๆ" ที่มีแต่คำแนะนำ ไม่ใช่ชื่อระบบ
+      }
+    }
 
     // --- RawData: CategoryID, AdvControl ---
     const raw = await XL.cells(workbook, T.controls.rawSheet);
@@ -704,29 +728,161 @@
   }
 
   // ---------------- tab: scope ----------------
+  function scopeInfo() { return state.scope || (state.scope = freshScopeInfo()); }
+  /** ระบบที่ "ควร" อยู่ในขอบเขตตามประเภทธุรกิจที่เลือก — รวมตัวซ้ำระหว่างประเภทเป็นรายการเดียว */
+  function recommendedSystems(types = scopeInfo().types) {
+    const map = new Map();
+    for (const t of tpl.scopeTypes) {
+      if (!types.includes(t.name)) continue;
+      for (const x of t.systems) {
+        if (!map.has(x.system)) map.set(x.system, { system: x.system, option: x.option, sources: [] });
+        map.get(x.system).sources.push({ type: t.name, ref: x.ref, desc: x.desc });
+      }
+    }
+    return map;
+  }
+  const scopeCell = (col, r) => getVal(T.scope.sheet, col + r);
+  const scopeRowEmpty = r => !T.scope.cols.some(c => scopeCell(c.col, r));
+  const scopeRowOf = system => T.scope.rows.find(r => clean(scopeCell('C', r)) === system);
+  function missingSystems() { return [...recommendedSystems().values()].filter(x => !scopeRowOf(x.system)); }
+  /** เติมระบบลงแถวว่างแรก (เฉพาะช่อง C) — ไม่ทับแถวที่มีข้อมูล · คืน false ถ้าตารางเต็ม */
+  function addScopeSystem(x) {
+    if (scopeRowOf(x.system)) return true;
+    const r = T.scope.rows.find(scopeRowEmpty);
+    if (!r) return false;
+    setVal(T.scope.sheet, 'C' + r, x.option);
+    const info = scopeInfo();
+    if (!info.auto.includes(x.system)) info.auto.push(x.system);
+    return true;
+  }
+  /** ลบแถวแล้วเลื่อนแถวล่างขึ้นมา (เฉพาะคอลัมน์ที่กรอก B–G ไม่แตะเลขลำดับในคอลัมน์ A) */
+  function removeScopeRow(r) {
+    const rows = T.scope.rows, S = T.scope.sheet;
+    const system = clean(scopeCell('C', r));
+    for (let i = rows.indexOf(r); i < rows.length; i++) {
+      for (const c of T.scope.cols) setVal(S, c.col + rows[i], i + 1 < rows.length ? getVal(S, c.col + rows[i + 1]) : '');
+    }
+    const info = scopeInfo();
+    if (!scopeRowOf(system)) info.auto = info.auto.filter(x => x !== system);
+  }
+  function toggleScopeType(name, on) {
+    const info = scopeInfo();
+    const before = recommendedSystems();
+    info.types = tpl.scopeTypes.map(t => t.name).filter(n => n === name ? on : info.types.includes(n));
+    markDirty();
+    const after = recommendedSystems();
+    if (on) {
+      const added = [], full = [];
+      for (const x of after.values()) {
+        if (before.has(x.system) || scopeRowOf(x.system)) continue; // มีในตารางแล้ว หรือผู้ใช้เคยลบออกเอง
+        (addScopeSystem(x) ? added : full).push(x.system);
+      }
+      if (added.length) toast(`เติมระบบที่ควรอยู่ในขอบเขต ${added.length} รายการ — กรอกรายละเอียดของแต่ละระบบต่อได้เลย`);
+      if (full.length) toast(`ตารางเต็ม ${T.scope.rows.length} แถว — ยังไม่ได้เติม: ${full.join(', ')}`, 'error');
+      return;
+    }
+    let kept = 0;
+    for (const x of before.values()) {
+      if (after.has(x.system)) continue;
+      const rows = T.scope.rows.filter(r => clean(scopeCell('C', r)) === x.system);
+      const untouched = rows.find(r => T.scope.cols.every(c => c.col === 'C' || !scopeCell(c.col, r)));
+      if (untouched && info.auto.includes(x.system)) { removeScopeRow(untouched); if (rows.length > 1) kept++; }
+      else if (rows.length) kept++;
+      info.auto = info.auto.filter(n => n !== x.system);
+    }
+    if (kept) toast(`คงระบบไว้ในตาราง ${kept} รายการ เพราะกรอกรายละเอียดหรือเพิ่มเองไว้แล้ว — ลบเองได้ที่ปุ่ม "ลบ"`, 'warn');
+  }
+  const shortType = n => { const m = /^\[([^\]]+)\]/.exec(n); return m ? m[1] : n; };
+
   function renderScope() {
     const S = T.scope.sheet, SC = T.scope;
     const letters = tpl.scopeCols.map(c => c.col);
     let shown = visibleRowCount(S, SC.rows, letters);
-    const tbody = h('tbody');
+    const tbody = h('tbody'), missingBox = h('div'), noteBox = h('div');
+    let painters = [];
     const addBtn = h('button', { class: 'btn small', onclick: () => { if (shown < SC.rows.length) { shown++; draw(); } } }, '+ เพิ่มระบบ');
-    function draw() {
-      tbody.replaceChildren(...SC.rows.slice(0, shown).map((r, i) => h('tr', {},
-        h('td', { class: 'num' }, i + 1),
-        tpl.scopeCols.map(c => h('td', {}, cellInput(S, c.col + r, c.type, { options: c.options, rows: 2 }))))));
-      addBtn.disabled = shown >= SC.rows.length;
+
+    function useDesc(r, desc) {
+      const cur = scopeCell('G', r);
+      if (cur && cur !== desc && !confirm('ช่องฟังก์ชันงานมีข้อความอยู่แล้ว — แทนที่ด้วยคำอธิบายของ ก.ล.ต.?')) return;
+      setVal(S, 'G' + r, desc);
+      draw();
     }
-    draw();
+    /** remark ใต้ประเภทระบบ (C) และปุ่มใต้ฟังก์ชันงาน (G) — แสดงบนหน้าจอเท่านั้น ไม่เขียนลงไฟล์ */
+    function paintRow(r, cBox, gBox) {
+      const rec = recommendedSystems().get(clean(scopeCell('C', r)));
+      cBox.replaceChildren(); gBox.replaceChildren();
+      if (!rec) return;
+      const descs = [...new Set(rec.sources.map(x => x.desc).filter(Boolean))];
+      cBox.append(h('div', { class: 'rec-note' },
+        h('strong', {}, rec.system),
+        h('div', {}, 'ระบบที่', h('u', {}, 'ควร'), 'อยู่ในขอบเขตตาม ก.ล.ต.'),
+        rec.sources.map(x => h('div', {}, `${shortType(x.type)} · `, h('span', { class: 'cellref' }, x.ref)))));
+      gBox.append(h('div', { class: 'rec-note' }, descs.map(d => h('div', { class: 'rec-desc' },
+        h('span', {}, descs.length > 1 ? h('strong', {}, rec.sources.filter(x => x.desc === d).map(x => shortType(x.type)).join(', ') + ': ') : 'คำอธิบายของ ก.ล.ต.: ', d), ' ',
+        h('button', { class: 'linkbtn', onclick: () => useDesc(r, d) }, 'ใช้คำอธิบายนี้')))));
+    }
+    function paintMissing() {
+      const info = scopeInfo(), list = missingSystems();
+      missingBox.replaceChildren(...(list.length ? [h('div', { class: 'card scope-missing' },
+        h('h3', {}, `ระบบแนะนำที่ไม่ได้นำเข้าขอบเขต (${list.length})`),
+        h('p', { class: 'hint' }, 'ก.ล.ต. ใช้คำว่า "ที่ควร" จึงไม่บังคับ — ใส่เหตุผลไว้อ้างอิงได้ (เก็บใน JSON เท่านั้น ไม่ถูก export ลงไฟล์ ก.ล.ต.)'),
+        list.map(x => h('div', { class: 'miss-row' },
+          h('div', {}, h('strong', {}, x.system), h('div', { class: 'muted small' }, x.sources.map(y => `${shortType(y.type)} · ${y.ref}`).join(' / '))),
+          h('input', { type: 'text', value: info.reasons[x.system] || '', placeholder: 'เหตุผล เช่น บริษัทไม่มีระบบนี้', 'aria-label': 'เหตุผลที่ไม่นำเข้าขอบเขต: ' + x.system,
+            oninput: e => { if (e.target.value) info.reasons[x.system] = e.target.value; else delete info.reasons[x.system]; markDirty(); } }),
+          h('button', { class: 'btn small', onclick: () => {
+            if (!addScopeSystem(x)) { toast(`ตารางเต็ม ${SC.rows.length} แถว`, 'error'); return; }
+            refit(); draw();
+          } }, '+ เพิ่มเข้าขอบเขต'))))] : []));
+    }
+    function paintNotes() {
+      const notes = tpl.scopeTypes.filter(t => scopeInfo().types.includes(t.name)).flatMap(t => t.notes.map(n => ({ t, n })));
+      noteBox.replaceChildren(...notes.map(({ t, n }) => h('p', { class: 'rec-note' }, h('strong', {}, t.name + ': '), n.system, n.desc ? ` (${n.desc})` : '', ' ', h('span', { class: 'cellref' }, n.ref))));
+    }
+    function repaint() { painters.forEach(f => f()); paintMissing(); }
+    function refit() { shown = visibleRowCount(S, SC.rows, letters); }
+    function removeRow(r) {
+      const hasDetail = SC.cols.some(c => c.col !== 'C' && scopeCell(c.col, r));
+      if (hasDetail && !confirm(`ลบระบบแถวที่ ${SC.rows.indexOf(r) + 1} พร้อมรายละเอียดที่กรอกไว้?`)) return;
+      if (scopeRowEmpty(r) && SC.rows.indexOf(r) >= shown - 1) shown = Math.max(1, shown - 1);
+      else { removeScopeRow(r); shown = Math.max(1, shown - 1); }
+      draw();
+    }
+    function draw() {
+      painters = [];
+      tbody.replaceChildren(...SC.rows.slice(0, shown).map((r, i) => {
+        const cBox = h('div'), gBox = h('div');
+        painters.push(() => paintRow(r, cBox, gBox));
+        return h('tr', {},
+          h('td', { class: 'num' }, i + 1, h('div', {}, h('button', { class: 'linkbtn danger small', title: 'ลบแถวนี้', 'aria-label': `ลบระบบแถวที่ ${i + 1}`, onclick: () => removeRow(r) }, 'ลบ'))),
+          tpl.scopeCols.map(c => h('td', {},
+            cellInput(S, c.col + r, c.type, { options: c.options, rows: 2, after: c.col === 'C' ? repaint : null }),
+            c.col === 'C' ? cBox : c.col === 'G' ? gBox : null)));
+      }));
+      addBtn.disabled = shown >= SC.rows.length;
+      repaint();
+    }
+    draw(); paintNotes();
+    const picker = tpl.scopeTypes.length ? h('div', { class: 'card' },
+      h('h3', {}, 'ประเภทธุรกิจที่ตรวจ'),
+      h('p', { class: 'hint' }, 'เลือกได้มากกว่า 1 ประเภท — แอปจะเติมระบบที่', h('u', {}, 'ควร'), `อยู่ในขอบเขตตาม sheet "${T.criticalSystems.sheet}" ลงตารางให้ โดยไม่ทับแถวที่กรอกไว้ · ลบระบบที่บริษัทไม่มีออกได้ · ประเภทที่เลือกเก็บใน JSON เท่านั้น (แบบฟอร์มไม่มีช่องนี้)`),
+      h('div', { class: 'type-list' }, tpl.scopeTypes.map(t => h('label', {},
+        h('input', { type: 'checkbox', checked: scopeInfo().types.includes(t.name), onchange: e => { toggleScopeType(t.name, e.target.checked); refit(); draw(); paintNotes(); } }),
+        h('span', {}, t.name, t.systems.length ? h('span', { class: 'muted small' }, ` ${t.systems.length} ระบบ`) : null)))),
+      noteBox) : null;
     return h('section', { class: 'page' },
       h('h2', {}, '3. ระบบ IT ที่อยู่ในขอบเขตของการตรวจสอบ'),
       tpl.scopeNote ? h('div', { class: 'card muted pre' }, tpl.scopeNote) : null,
+      picker,
       h('div', { class: 'card' },
         h('div', { class: 'tablewrap' },
           h('table', { class: 'grid-table scope' },
             h('thead', {}, h('tr', {}, h('th', {}, '#'), tpl.scopeCols.map(c => h('th', {}, c.label)))),
             h('tbody', { class: 'examples' }, tpl.scopeExamples.map(ex => h('tr', {}, h('td', { class: 'num' }, 'ตัวอย่าง'), ex.map(v => h('td', {}, v))))),
             tbody)),
-        addBtn));
+        addBtn),
+      missingBox);
   }
 
   // ---------------- tab: controls ----------------
@@ -1135,6 +1291,12 @@
       if (!gv('B') || !gv('C') || !gv('E') || !gv('F')) add('warn', 'scope', `ระบบแถว ${r}: ข้อมูลยังไม่ครบ (ลักษณะ/ประเภท/ชื่อผลิตภัณฑ์/รูปแบบการใช้งาน)`);
       if (/อื่น/.test(gv('C')) && !gv('D')) add('warn', 'scope', `ระบบแถว ${r}: เลือก "ระบบอื่น ๆ" แต่ยังไม่ระบุประเภทระบบ (คอลัมน์ D)`);
     }
+    // ก.ล.ต. ใช้คำว่า "ที่ควร" → เป็นข้อสังเกต ไม่ใช่ข้อผิดพลาด
+    if (tpl.scopeTypes.length && !scopeInfo().types.length) add('info', 'scope', 'ยังไม่ได้เลือกประเภทธุรกิจ จึงยังไม่ได้เทียบกับระบบที่ควรอยู่ในขอบเขตตาม sheet "3.1 Critical Systems"');
+    for (const x of missingSystems()) {
+      const why = clean(scopeInfo().reasons[x.system]);
+      add('info', 'scope', `"${x.system}" เป็นระบบที่ควรอยู่ในขอบเขต (${x.sources.map(y => y.ref).join(', ')}) แต่ไม่ได้นำเข้า — ${why ? 'เหตุผล: ' + why : 'ยังไม่ได้ระบุเหตุผล'}`);
+    }
 
     // controls
     const col = T.rlaToCol[g('C26')] || null;
@@ -1306,7 +1468,7 @@
     // ไม่นับ C26 ที่ยังเป็นค่าเริ่มต้นของแบบฟอร์ม (ไม่ใช่ข้อมูลที่ผู้ใช้กรอก)
     const n = Object.entries(state.cells).reduce((sum, [sh, o]) =>
       sum + Object.keys(o).filter(ref => !(sh === T.basic.sheet && ref === 'C26' && o[ref] === T.rlaDefault)).length, 0);
-    return n || state.findings.length || Object.keys(state.notes).length;
+    return n || state.findings.length || Object.keys(state.notes).length || scopeInfo().types.length;
   }
 
   // ---------------- tab: reports (Phase 2) ----------------
@@ -1383,7 +1545,7 @@
       app: T.appId, schemaVersion: SCHEMA_VERSION, formVersion: tpl.version,
       savedAt: new Date().toISOString(),
       note: 'ไฟล์นี้มีข้อมูลการตรวจสอบ — เก็บตามนโยบายข้อมูลลับของบริษัท',
-      cells: state.cells, findings: state.findings, notes: state.notes, report: state.report,
+      cells: state.cells, findings: state.findings, notes: state.notes, report: state.report, scope: scopeInfo(),
     };
     download(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }), `ITAudit2569_work_${stamp()}.json`);
     dirty = false; updateHeader();
@@ -1422,7 +1584,11 @@
     }
     const r = isObj(data.report) ? data.report : {};
     const report = { docCode: isObj(r.docCode) ? '' : str(r.docCode), reportRef: isObj(r.reportRef) ? '' : str(r.reportRef), asOf: /^\d{4}-\d{2}-\d{2}$/.test(str(r.asOf)) ? str(r.asOf) : '', includeNotes: r.includeNotes === true };
-    return { cells, findings, notes, report };
+    const sc = isObj(data.scope) ? data.scope : {};
+    const strList = a => [...new Set((Array.isArray(a) ? a : []).filter(x => typeof x === 'string'))];
+    const scope = { types: strList(sc.types), auto: strList(sc.auto), reasons: {} };
+    for (const [k, v] of Object.entries(isObj(sc.reasons) ? sc.reasons : {})) if (!badKey(k) && typeof v === 'string' && v) scope.reasons[k] = v;
+    return { cells, findings, notes, report, scope };
   }
 
   async function loadJsonFile(file) {
@@ -1435,6 +1601,7 @@
       if (data.formVersion && tpl.version && data.formVersion !== tpl.version) toast(`คำเตือน: JSON บันทึกจากแบบฟอร์ม "${data.formVersion}" แต่ไฟล์ที่โหลดอยู่คือ "${tpl.version}"`, 'error');
       if (Number(data.schemaVersion) > SCHEMA_VERSION) toast('คำเตือน: ไฟล์ JSON นี้บันทึกจากเครื่องมือเวอร์ชันใหม่กว่า — ข้อมูลบางส่วนอาจไม่ถูกอ่าน', 'error');
       state = sanitizeLoaded(data);
+      state.scope.types = state.scope.types.filter(n => tpl.scopeTypes.some(t => t.name === n));
       // ผลประเมินของ control ต้องเป็นค่าที่แบบฟอร์มรับเท่านั้น (ค่าอื่นจาก JSON ที่ถูกแก้ด้วยมือจะถูกทิ้ง)
       let dropped = 0;
       for (const c of tpl.controls) {

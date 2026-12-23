@@ -107,6 +107,14 @@ const TEMPLATE = {
     ],
   },
 
+  // รายชื่อระบบที่ "ควร" อยู่ในขอบเขต แยกตามประเภทธุรกิจ — อ่านอย่างเดียว
+  criticalSystems: {
+    sheet: '3.1 Critical Systems',
+    rows: range(2, 40),
+    typeCol: 'A', systemCol: 'B', descCol: 'C',
+    targetCol: 'C', // เติมลง 3. Scope คอลัมน์นี้
+  },
+
   controls: {
     sheetPattern: /^(4\. )?D\d/,
     firstRow: 3,
