@@ -358,3 +358,7 @@ body.drawer-open #toasts { right: auto; left: 16px; }
 .daily-bar input[type=date] { width: auto; }
 .kpis.three { grid-template-columns: repeat(3, 1fr); }
 .offscreen { position: fixed; left: -9999px; top: 0; }
+
+/* ยังไม่สรุประดับ (Finding) */
+.pending-lv:not(:empty) { display: flex; flex-direction: column; gap: 4px; margin-top: 4px; }
+.pending-lv input[type=checkbox] { width: auto; }

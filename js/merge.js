@@ -12,7 +12,7 @@
 'use strict';
 
 const Merge = (() => {
-  const FIELDS = ['B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'status', 'closed'];
+  const FIELDS = ['B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'status', 'closed', 'pending', 'why'];
   const LONG_AGO = '1970-01-01T00:00:00.000Z'; // ประเมินไว้ก่อนมีระบบบันทึกเวลา
   const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
   const own = (o, k) => Object.prototype.hasOwnProperty.call(o, k);
@@ -33,8 +33,10 @@ const Merge = (() => {
   }
   const minAt = (a, b) => !a ? b : !b ? a : a < b ? a : b;
   const maxAt = (a, b) => !a ? b : !b ? a : a > b ? a : b;
-  /** Finding ที่พร้อมแจ้งเบื้องต้น: มี control ID, ข้อตรวจพบ และระดับ (แผนแก้ไข/กำหนดเสร็จมักได้จาก auditee ทีหลัง) */
-  const reportable = f => !!(f && String(f.C || '').trim() && String(f.E || '').trim() && f.F);
+  /** ผู้ตรวจยืนยันว่าเป็นประเด็นแล้ว แต่ยังไม่สรุประดับ — ถ้ามีระดับแล้วถือว่าสรุปแล้วเสมอ */
+  const isPending = f => !!(f && !f.F && f.pending);
+  /** Finding ที่พร้อมแจ้งเบื้องต้น: มี control ID, ข้อตรวจพบ และระดับ (หรือติ๊กว่ายังไม่สรุประดับ) — แผนแก้ไข/กำหนดเสร็จมักได้จาก auditee ทีหลัง */
+  const reportable = f => !!(f && String(f.C || '').trim() && String(f.E || '').trim() && (f.F || isPending(f)));
 
   /** ภาพรวมค่าที่ติดตามเวลา */
   function view(state, tpl) {
@@ -275,6 +277,6 @@ const Merge = (() => {
     return ['c', 'n', 'f'].some(k => Object.values(log[k]).some(e => e.at > lim));
   }
 
-  return { FIELDS, LONG_AGO, freshLog, sanitizeLog, view, stamp, plan, apply, aheadOf, localDay, reportable, clone };
+  return { FIELDS, LONG_AGO, freshLog, sanitizeLog, view, stamp, plan, apply, aheadOf, localDay, reportable, isPending, clone };
 })();
 if (typeof module !== 'undefined') module.exports = Merge;

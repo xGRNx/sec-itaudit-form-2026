@@ -11,7 +11,7 @@
 (() => {
   const T = TEMPLATE;
   const SCHEMA_VERSION = 1;
-  const APP_VERSION = '2.4.1';
+  const APP_VERSION = '2.4.2';
 
   // ---------------- state ----------------
   let wb = null;          // workbook ต้นฉบับ (อยู่ในหน่วยความจำ)
@@ -457,7 +457,7 @@
   // ---------------- findings ----------------
   let uidSeq = 1;
   function newFinding() {
-    return { uid: 'f' + Date.now().toString(36) + (uidSeq++), B: '', C: '', D: '', E: '', F: '', G: '', H: '', I: '', status: 'Open', closed: '' };
+    return { uid: 'f' + Date.now().toString(36) + (uidSeq++), B: '', C: '', D: '', E: '', F: '', G: '', H: '', I: '', status: 'Open', closed: '', pending: '', why: '' };
   }
   function thisMonth() {
     const d = new Date();
@@ -1041,7 +1041,7 @@
   }
 
   // ---------------- แผงด้านขวา: สร้าง / ผูก / แก้ Finding ----------------
-  const hasText = f => !!(f.E || f.G || f.F || f.H || f.I);
+  const hasText = f => !!(f.E || f.G || f.F || f.H || f.I || f.pending);
   function openFindingDrawer({ control = null, uid = null }) {
     if (drawer) closeDrawer('switch');
     if (uid) {
@@ -1170,6 +1170,16 @@
     }
     const overdueBadge = h('span');
     const paintOverdue = () => overdueBadge.replaceChildren(...(isOverdue(f) ? [h('span', { class: 'badge gap on' }, 'เลยกำหนด')] : []));
+    // ยังไม่สรุประดับ: แสดงเฉพาะตอนที่ช่องระดับยังว่าง — เลือกระดับแล้วติ๊กจะหายไปเอง
+    const pendBox = h('div', { class: 'pending-lv' });
+    function paintPending() {
+      pendBox.replaceChildren(...(f.F ? [] : [
+        h('label', {}, h('input', { type: 'checkbox', checked: Merge.isPending(f), onchange: e => { f.pending = e.target.checked ? '1' : ''; if (!e.target.checked) f.why = ''; changed('pending'); paintPending(); } }), ' ยังไม่สรุประดับ'),
+        Merge.isPending(f) ? h('input', { type: 'text', value: f.why || '', placeholder: 'เหตุผล (ไม่บังคับ) เช่น รอหลักฐานเพิ่ม', 'aria-label': 'เหตุผลที่ยังไม่สรุประดับ', oninput: e => set('why', e.target.value) }) : null,
+        h('span', { class: 'muted small' }, Merge.isPending(f) ? 'นับในสรุปประจำวันเป็น "รอสรุประดับ" · เหตุผลเห็นเฉพาะที่นี่ (JSON เท่านั้น)' : 'ถ้าไม่ติ๊กและไม่เลือกระดับ จะถือเป็นร่าง ไม่นับในสรุปประจำวัน'),
+      ].filter(Boolean)));
+    }
+    const setLevel = v => { f.F = v; if (v) { f.pending = ''; f.why = ''; } changed('F'); paintPending(); };
     const grid = h('div', { class: 'grid' },
       h('label', { class: 'field' }, h('span', { class: 'lbl' }, label(C.C)),
         inputFor('text', f.C, v => { set('C', v); checkIds(); }, { placeholder: 'เช่น D2.11 #13, D2.11 #14' }),
@@ -1184,10 +1194,11 @@
       h('label', { class: 'field' }, h('span', { class: 'lbl' }, label(C.B)), selectEl(C.B.options, f.B, v => set('B', v))),
       h('label', { class: 'field wide' }, h('span', { class: 'lbl' }, label(C.D)), selectEl(C.D.options, f.D, v => set('D', v))),
       h('label', { class: 'field wide' }, h('span', { class: 'lbl' }, label(C.E)), inputFor('textarea', f.E, v => set('E', v), { rows: 3 })),
-      h('label', { class: 'field' }, h('span', { class: 'lbl' }, label(C.F)), selectEl(C.F.options, f.F, v => set('F', v))),
+      h('div', { class: 'field' }, h('label', { class: 'field' }, h('span', { class: 'lbl' }, label(C.F)), selectEl(C.F.options, f.F, setLevel)), pendBox),
       h('label', { class: 'field' }, h('span', { class: 'lbl' }, label(C.H)), inputFor('month', f.H, v => { set('H', v); paintOverdue(); })),
       h('label', { class: 'field wide' }, h('span', { class: 'lbl' }, label(C.G)), inputFor('textarea', f.G, v => set('G', v), { rows: 3 })),
       h('label', { class: 'field wide' }, h('span', { class: 'lbl' }, label(C.I)), inputFor('text', f.I, v => set('I', v))));
+    paintPending();
     const priv = h('div', { class: 'private' },
       h('span', { class: 'muted small' }, 'ติดตามผล (อยู่ใน JSON เท่านั้น):'),
       h('label', {}, 'สถานะ ', selectEl(['Open', 'Closed'], f.status, v => { set('status', v || 'Open'); paintOverdue(); }, null)),
@@ -1197,8 +1208,9 @@
     return [grid, priv];
   }
   function findingCounts() {
-    const c = { H: 0, M: 0, L: 0, open: 0, closed: 0, overdue: 0 };
+    const c = { H: 0, M: 0, L: 0, pending: 0, open: 0, closed: 0, overdue: 0 };
     for (const f of state.findings) {
+      if (Merge.isPending(f)) c.pending++;
       if (c[f.F] !== undefined) c[f.F]++;
       if (f.status === 'Closed') c.closed++; else c.open++;
       if (isOverdue(f)) c.overdue++;
@@ -1212,7 +1224,7 @@
       const c = findingCounts();
       summary.replaceChildren(
         h('div', { class: 'stats' },
-          stat('ทั้งหมด', state.findings.length), stat('High', c.H, 'gap'), stat('Medium', c.M, 'part'), stat('Low', c.L, 'ok'),
+          stat('ทั้งหมด', state.findings.length), stat('High', c.H, 'gap'), stat('Medium', c.M, 'part'), stat('Low', c.L, 'ok'), stat('รอสรุประดับ', c.pending, c.pending ? 'part' : ''),
           stat('Open', c.open), stat('Closed', c.closed, 'na'), stat('เลยกำหนด', c.overdue, c.overdue ? 'gap' : '')),
         h('p', { class: 'hint' },
           `ตอน Export แอปจะกรอก ${T.findings.sheet}!E5 = ${c.M} (ปานกลาง) และ E6 = ${c.L} (ต่ำ) ให้ — ส่วน E4 (สูง) คำนวณด้วยสูตรของแบบฟอร์มเอง`));
@@ -1255,7 +1267,7 @@
       findingForm(f, {
         rerender: redraw,
         onChange: k => {
-          if (k === 'F' || k === 'H' || k === 'status') { card.classList.toggle('overdue', isOverdue(f)); redrawSummary(); }
+          if (k === 'F' || k === 'H' || k === 'status' || k === 'pending') { card.classList.toggle('overdue', isOverdue(f)); redrawSummary(); }
           if (k === 'C') paintChips();
         },
       }));
@@ -1339,7 +1351,7 @@
       if (!f.B) miss.push('หมวด');
       if (!f.D) miss.push('หัวข้อ');
       if (!f.E) miss.push('ข้อตรวจพบ');
-      if (!f.F) miss.push('ระดับความสำคัญ');
+      if (!f.F) miss.push(Merge.isPending(f) ? `ระดับความสำคัญ (ติ๊กว่ายังไม่สรุประดับ${f.why ? ': ' + f.why : ''})` : 'ระดับความสำคัญ');
       if (!f.G) miss.push('แผนแก้ไข');
       if (!f.H) miss.push('วันที่แล้วเสร็จ');
       if (miss.length) add('error', 'findings', `${n}: ยังไม่ได้กรอก ${miss.join(', ')}`);
@@ -1605,8 +1617,9 @@
     const seen = new Set();
     const findings = (Array.isArray(data.findings) ? data.findings : []).filter(isObj).map(f => {
       const n = newFinding();
-      for (const k of ['B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'closed']) if (f[k] !== undefined && !isObj(f[k])) n[k] = str(f[k]);
+      for (const k of ['B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'closed', 'why']) if (f[k] !== undefined && !isObj(f[k])) n[k] = str(f[k]);
       n.status = f.status === 'Closed' ? 'Closed' : 'Open';
+      n.pending = f.pending ? '1' : '';
       if (typeof f.uid === 'string' && /^[\w-]{1,40}$/.test(f.uid) && !seen.has(f.uid)) n.uid = f.uid;
       seen.add(n.uid);
       return n;
@@ -1736,8 +1749,9 @@
     seedVisited(); dirty = true; updateHeader(); render();
     toast('ย้อนการรวมแล้ว');
   }
-  const FIELD_LABEL = { B: 'หมวด', C: 'control ID', D: 'หัวข้อ', E: 'ข้อตรวจพบ', F: 'ระดับ', G: 'แผนแก้ไข', H: 'กำหนดเสร็จ', I: 'หมายเหตุ', status: 'สถานะ', closed: 'วันที่ปิด' };
-  const missingFields = f => ['C', 'B', 'D', 'E', 'F', 'G', 'H'].filter(k => !clean(f[k])).map(k => FIELD_LABEL[k]);
+  const FIELD_LABEL = { B: 'หมวด', C: 'control ID', D: 'หัวข้อ', E: 'ข้อตรวจพบ', F: 'ระดับ', G: 'แผนแก้ไข', H: 'กำหนดเสร็จ', I: 'หมายเหตุ', status: 'สถานะ', closed: 'วันที่ปิด', pending: 'ยังไม่สรุประดับ', why: 'เหตุผลที่ยังไม่สรุประดับ' };
+  const fieldText = (k, v) => k === 'pending' ? (v ? 'ติ๊กไว้' : 'ไม่ได้ติ๊ก') : (trunc(v, 200) || '(ว่าง)');
+  const missingFields = f => ['C', 'B', 'D', 'E', 'F', 'G', 'H'].filter(k => !clean(f[k])).map(k => k === 'F' && Merge.isPending(f) ? 'รอสรุประดับ' : FIELD_LABEL[k]);
   function showMerge(works, problems) {
     const rows = Merge.plan({ state, log: state.log }, works, tpl);
     const act = rows.filter(r => r.kind !== 'same');
@@ -1809,7 +1823,7 @@
       return h('div', { class: 'mg-find' }, h('label', {}, tick(r), h('div', {},
         h('div', {}, h('strong', {}, parseIds(f.C).join(', ') || '(ไม่มี control ID)'), f.F ? h('span', { class: 'rating-' + f.F }, ` ${f.F}`) : null, ' ',
           miss.length ? h('span', { class: 'badge-pending', title: 'ยังไม่ได้กรอก: ' + miss.join(', ') }, 'ยังไม่ครบ: ' + miss.join(', ')) : null),
-        changes.length ? h('ul', {}, changes.map(k => h('li', {}, `${FIELD_LABEL[k]}: `, h('del', {}, trunc(r.mine[k], 200) || '(ว่าง)'), ' → ', h('strong', {}, trunc(r.after[k], 200) || '(ว่าง)'),
+        changes.length ? h('ul', {}, changes.map(k => h('li', {}, `${FIELD_LABEL[k]}: `, h('del', {}, fieldText(k, r.mine[k])), ' → ', h('strong', {}, fieldText(k, r.after[k])),
           r.clash.includes(k) ? h('span', { class: 'warn-text small' }, 'มีคนแก้ช่องนี้มากกว่า 1 คน — ใช้ของที่แก้ล่าสุด') : null)))
           : h('div', { class: 'pre' }, trunc(f.E, 300) || '(ยังไม่มีข้อตรวจพบ)'),
         h('div', { class: 'muted small' }, r.srcs.join(', ') + when(r.afterL && r.afterL.at)), dup)));

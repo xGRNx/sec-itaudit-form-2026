@@ -319,13 +319,14 @@ const Reports = (() => {
       return s;
     });
     const sum = k => sheets.reduce((n, s) => n + s[k], 0);
-    const cnt = () => ({ total: 0, H: 0, M: 0, L: 0 });
+    const cnt = () => ({ total: 0, H: 0, M: 0, L: 0, P: 0 });
     const f = { today: cnt(), all: cnt(), draft: 0, list: [] };
     ctx.state.findings.forEach(x => {
       if (!Merge.reportable(x)) { f.draft++; return; }
       const d = dayOf(log.f[x.uid]);
       if (d > day) return;
-      const add = c => { c.total++; if (c[x.F] !== undefined) c[x.F]++; };
+      const lv = Merge.isPending(x) ? 'P' : x.F;
+      const add = c => { c.total++; if (c[lv] !== undefined) c[lv]++; };
       add(f.all);
       if (d === day) { add(f.today); f.list.push(x); }
     });
@@ -334,7 +335,8 @@ const Reports = (() => {
     return { day, sheets, today: sum('today'), done: sum('done'), total: sum('total'), left: sum('left'), f,
       topics: topics.length, topicsDone: topics.filter(s => !s.left).length };
   }
-  const hml = c => `H ${c.H} · M ${c.M} · L ${c.L}`;
+  const hml = c => `H ${c.H} · M ${c.M} · L ${c.L}${c.P ? ` · รอสรุประดับ ${c.P}` : ''}`;
+  const level = f => Merge.isPending(f) ? 'รอสรุประดับ' : f.F;
   function daily(ctx) {
     const { h, T, getVal } = ctx, s = dailyStats(ctx), g = r => getVal(T.basic.sheet, r);
     const kpi = (lbl, val, sub) => h('div', { class: 'kpi' }, h('div', { class: 'kpi-l' }, lbl), h('div', { class: 'kpi-v' }, val), h('div', { class: 'kpi-s' }, sub));
@@ -363,8 +365,8 @@ const Reports = (() => {
         : !ctx.daily.detail ? h('p', { class: 'rep-note' }, 'ไม่แสดงรายละเอียดในรายงานนี้')
           : h('table', { class: 'rep-table' },
             h('thead', {}, h('tr', {}, ['Control', 'ระดับ', 'ข้อตรวจพบ'].map(x => h('th', {}, x)))),
-            h('tbody', {}, s.f.list.map(f => h('tr', {}, h('td', { class: 'nowrap' }, ctx.parseIds(f.C).map(nb).join(',\n')), h('td', { class: 'n rating-' + f.F }, f.F), h('td', { class: 'pre' }, f.E))))),
-      h('p', { class: 'rep-note' }, 'นับข้อที่เข้าข่ายตามระดับ RLA · "วันนี้" นับจากวันที่ประเมินครั้งแรก · Finding ที่ยังไม่มี control ID, ข้อตรวจพบ หรือระดับ ถือเป็นร่างและไม่นับ'));
+            h('tbody', {}, s.f.list.map(f => h('tr', {}, h('td', { class: 'nowrap' }, ctx.parseIds(f.C).map(nb).join(',\n')), h('td', { class: 'n rating-' + f.F }, level(f)), h('td', { class: 'pre' }, f.E))))),
+      h('p', { class: 'rep-note' }, 'นับข้อที่เข้าข่ายตามระดับ RLA · "วันนี้" นับจากวันที่ประเมินครั้งแรก · "รอสรุประดับ" คือประเด็นที่ยังอยู่ระหว่างพิจารณาระดับความสำคัญ · Finding ที่ข้อมูลยังไม่พอถือเป็นร่างและไม่นับ'));
   }
   function dailyText(ctx) {
     const s = dailyStats(ctx);
@@ -374,7 +376,7 @@ const Reports = (() => {
       `- หัวข้อที่ตรวจครบแล้ว ${s.topicsDone}/${s.topics} หัวข้อ`,
       `- Finding ใหม่วันนี้ ${s.f.today.total} ข้อ (${hml(s.f.today)})`,
       `- Finding สะสม ${s.f.all.total} ข้อ (${hml(s.f.all)})`,
-      ...(ctx.daily.detail && s.f.list.length ? ['', 'Finding ใหม่วันนี้', ...s.f.list.map((f, i) => `${i + 1}. [${f.F}] ${ctx.parseIds(f.C).join(', ')} — ${trunc(f.E, 200)}`)] : []),
+      ...(ctx.daily.detail && s.f.list.length ? ['', 'Finding ใหม่วันนี้', ...s.f.list.map((f, i) => `${i + 1}. [${level(f)}] ${ctx.parseIds(f.C).join(', ')} — ${trunc(f.E, 200)}`)] : []),
     ].join('\n');
   }
 
