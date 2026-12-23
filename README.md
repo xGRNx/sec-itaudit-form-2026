@@ -1,5 +1,7 @@
 # Thai SEC IT Audit Form 2026
 
+**เปิดใช้งาน:** https://itaudit.natgrn.com
+
 เครื่องมือส่วนตัวสำหรับกรอก **แบบรายงานผลการตรวจสอบด้านเทคโนโลยีสารสนเทศและแผนการปรับปรุงแก้ไขข้อบกพร่อง** ของสำนักงาน ก.ล.ต. **รอบปี 2569 (ค.ศ. 2026)** ผ่านหน้าเว็บ แล้ว Export กลับเป็นไฟล์ Excel ตามแบบต้นฉบับ
 
 > เครื่องมือนี้ไม่ใช่ซอฟต์แวร์ของสำนักงาน ก.ล.ต. · repo นี้มีแบบฟอร์มเปล่าต้นฉบับของ ก.ล.ต. ฝังไว้ (ดูหัวข้อ "แบบฟอร์มที่ฝังไว้") แต่ **ไม่มีข้อมูลการตรวจสอบใด ๆ**
@@ -201,6 +203,8 @@ fonts/                  Sarabun (SIL Open Font License 1.1 — ดู OFL-Sarabu
 2. กด **Add file → Upload files** แล้วลากไฟล์และโฟลเดอร์ทั้งหมด (`index.html`, `README.md`, `CHANGELOG.md`, `css/`, `js/`, `vendor/`, `fonts/`) ลงไป จากนั้น Commit
 3. ไปที่ **Settings → Pages → Build and deployment → Source: Deploy from a branch** เลือก `main` และ `/ (root)` แล้ว Save
 4. รอสักครู่ หน้าเว็บจะอยู่ที่ `https://<username>.github.io/sec-itaudit-form-2026/`
+
+> repo นี้ใช้โดเมน `itaudit.natgrn.com` ผ่านไฟล์ `CNAME` ที่ root — ห้ามลบหรือแก้ไฟล์นี้ ถ้านำโค้ดไปใช้ใน repo อื่น ให้ลบ `CNAME` ออกหรือเปลี่ยนเป็นโดเมนของตัวเอง
 
 ## Roadmap
 
