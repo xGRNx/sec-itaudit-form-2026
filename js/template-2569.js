@@ -51,7 +51,8 @@ const TEMPLATE = {
       },
       {
         title: 'ระดับความเสี่ยงจากการประเมิน RLA',
-        fields: [{ ref: 'C26', labelRef: 'A26', type: 'list', wide: true }],
+        fields: [{ ref: 'C26', labelRef: 'A26', type: 'list', wide: true,
+          hint: 'แบบฟอร์มของ ก.ล.ต. ตั้งค่าเริ่มต้นช่องนี้เป็น "สูง" — โปรดเลือกให้ตรงกับผลประเมิน RLA ของบริษัท (ค่านี้กำหนดว่า control ข้อใดเข้าข่าย)' }],
         footRef: 'F26',
       },
     ],
@@ -106,6 +107,14 @@ const TEMPLATE = {
     ],
   },
 
+  // รายชื่อระบบที่ "ควร" อยู่ในขอบเขต แยกตามประเภทธุรกิจ — อ่านอย่างเดียว
+  criticalSystems: {
+    sheet: '3.1 Critical Systems',
+    rows: range(2, 40),
+    typeCol: 'A', systemCol: 'B', descCol: 'C',
+    targetCol: 'C', // เติมลง 3. Scope คอลัมน์นี้
+  },
+
   controls: {
     sheetPattern: /^(4\. )?D\d/,
     firstRow: 3,
@@ -146,6 +155,8 @@ const TEMPLATE = {
     ],
     latest: { id: 'r2026-09-22', label: 'ฉบับแก้ไข 22 ก.ย. 2026' },
   },
+
+  rlaDefault: 'สูง', // ค่าที่มากับแบบฟอร์มเปล่าใน 1. Basic info!C26
 
   rlaToCol: { 'สูง': 'H', 'ปานกลาง': 'M', 'ต่ำ': 'L', 'ผู้ประกอบธุรกิจขนาดเล็ก': 'S' },
 

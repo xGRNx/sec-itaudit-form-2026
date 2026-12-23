@@ -3,7 +3,7 @@
  *
  * ข้อมูลทั้งหมดอยู่ในหน่วยความจำของแท็บนี้เท่านั้น:
  *   - ไม่ใช้ localStorage / sessionStorage / IndexedDB / cookie
- *   - ไม่มีการเรียก network (บังคับด้วย Content-Security-Policy ใน index.html)
+ *   - โค้ดนี้ไม่มีการเรียก network และ Content-Security-Policy ใน index.html ปิดการเชื่อมต่อเบื้องหลังไว้อีกชั้น
  *   - ผู้ใช้เก็บงานเองด้วยการ "บันทึกงาน (JSON)" และ "Export xlsx" ลงเครื่อง
  */
 'use strict';
@@ -11,7 +11,7 @@
 (() => {
   const T = TEMPLATE;
   const SCHEMA_VERSION = 1;
-  const APP_VERSION = '2.3.1';
+  const APP_VERSION = '2.4.0';
 
   // ---------------- state ----------------
   let wb = null;          // workbook ต้นฉบับ (อยู่ในหน่วยความจำ)
@@ -36,7 +36,12 @@
   let leaveViaNext = false;   // ออกจาก sheet ด้วยปุ่ม "ถัดไป →" → แจ้งข้อที่ค้าง
 
   function freshState() {
-    return { cells: {}, findings: [], notes: {}, report: freshReportSettings() };
+    return { cells: {}, findings: [], notes: {}, report: freshReportSettings(), scope: freshScopeInfo(), log: Merge.freshLog() };
+  }
+  /** ข้อมูลประกอบแท็บ 3 ที่แบบฟอร์มไม่มีช่องให้กรอก (เก็บใน JSON เท่านั้น)
+   *  types = ประเภทธุรกิจที่เลือก · auto = ชื่อระบบที่แอปเติมให้ · reasons = เหตุผลที่ไม่นำระบบแนะนำเข้าขอบเขต */
+  function freshScopeInfo() {
+    return { types: [], auto: [], reasons: {} };
   }
   function freshReportSettings() {
     return { docCode: '', reportRef: '', asOf: '', includeNotes: false };
@@ -94,17 +99,30 @@
     return el;
   }
   const $ = sel => document.querySelector(sel);
-  const clean = s => (s === null || s === undefined) ? '' : String(s).replace(/ /g, ' ').trim();
+  const clean = s => (s === null || s === undefined) ? '' : String(s).replace(/\u00a0/g, ' ').trim();
 
-  function toast(msg, kind = 'info', action = null) {
+  function toast(msg, kind = 'info', action = null, ms = 0) {
     const el = h('div', { class: 'toast ' + kind }, h('span', {}, msg),
       action ? h('button', { class: 'toast-act', onclick: () => { el.remove(); action.fn(); } }, action.label) : null);
     $('#toasts').append(el);
-    setTimeout(() => el.remove(), action ? 9000 : kind === 'error' ? 8000 : 4000);
+    setTimeout(() => el.remove(), ms || (action ? 9000 : kind === 'error' ? 8000 : 4000));
   }
 
+  let shadow = null;      // ภาพค่าล่าสุดที่ลงเวลาไว้แล้ว ใช้หาว่ารายการใดเพิ่งถูกแก้
+  let mergeUndo = null;   // งานก่อนการรวมครั้งล่าสุด (อยู่ในหน่วยความจำเท่านั้น)
+  /** เปลี่ยนงานทั้งชุด (โหลดไฟล์ / รวมงาน / ย้อน) — ไม่ถือว่าผู้ใช้แก้รายการเหล่านั้นตอนนี้ */
+  function adoptState(s) {
+    state = s;
+    if (!state.log) state.log = Merge.freshLog();
+    shadow = tpl ? Merge.view(state, tpl) : null;
+  }
   function markDirty() {
     dirty = true;
+    if (tpl && shadow) {
+      const next = Merge.view(state, tpl);
+      Merge.stamp(shadow, next, state.log, new Date().toISOString());
+      shadow = next;
+    }
     updateHeader();
   }
 
@@ -150,7 +168,7 @@
         const def = {
           ref: f.ref, type: f.type, wide: !!f.wide,
           label: f.label || clean(await val(B.sheet, f.labelRef)),
-          hint: f.hintRef ? clean(await val(B.sheet, f.hintRef)) : '',
+          hint: f.hint || (f.hintRef ? clean(await val(B.sheet, f.hintRef)) : ''),
         };
         if (f.type === 'list' || f.type === 'datalist') def.options = await optionsFor(B.sheet, f.ref);
         reg(B.sheet, f.ref, def);
@@ -203,6 +221,25 @@
     }
     t.scopeExamples = [];
     for (const r of SC.exampleRows) t.scopeExamples.push(await Promise.all(SC.cols.map(c => val(SC.sheet, c.col + r).then(clean))));
+
+    // --- 3.1 Critical Systems: ระบบที่ "ควร" อยู่ในขอบเขต แยกตามประเภทธุรกิจ (อ่านจากแบบฟอร์มโดยตรง) ---
+    const CS = T.criticalSystems;
+    t.scopeTypes = [];
+    if (workbook.sheets[CS.sheet]) {
+      const options = (t.scopeCols.find(c => c.col === CS.targetCol) || {}).options || [];
+      for (const r of CS.rows) {
+        const name = clean(await val(CS.sheet, CS.typeCol + r)).replace(/\s+/g, ' ');
+        const system = clean(await val(CS.sheet, CS.systemCol + r));
+        if (!name || !system) continue;
+        let type = t.scopeTypes.find(x => x.name === name);
+        if (!type) t.scopeTypes.push(type = { name, systems: [], notes: [] });
+        const item = { system, ref: `${CS.sheet}!${CS.systemCol}${r}`, desc: clean(await val(CS.sheet, CS.descCol + r)) };
+        // ใช้ข้อความตาม dropdown ของแบบฟอร์ม (บางแถวใน 3.1 มีช่องว่างท้ายคำต่างจาก dropdown เช่น B10)
+        const option = options.find(o => clean(o) === system);
+        if (option !== undefined) type.systems.push(Object.assign(item, { option }));
+        else type.notes.push(item);   // เช่น "ธุรกิจอื่น ๆ" ที่มีแต่คำแนะนำ ไม่ใช่ชื่อระบบ
+      }
+    }
 
     // --- RawData: CategoryID, AdvControl ---
     const raw = await XL.cells(workbook, T.controls.rawSheet);
@@ -622,10 +659,15 @@
       option('③', 'ทำต่อจากงานที่บันทึกไว้ (JSON)',
         'ไฟล์ JSON เก็บทั้งค่าที่กรอกและบันทึกส่วนตัว (working note, evidence ref, สถานะ finding) — ถ้ายังไม่ได้เลือกแบบฟอร์ม แอปจะใช้แบบฟอร์มที่ฝังไว้เป็นฐานให้อัตโนมัติ · ถ้าเลือกไฟล์ทาง ② ไว้แล้ว JSON จะถูกโหลดทับบนไฟล์นั้น',
         h('button', { class: 'btn', onclick: () => $('#jsonFile').click() }, 'เลือกไฟล์ JSON…')),
+      option('④', 'รวมงานจากทีม (JSON)',
+        'แบ่งกันตรวจหลายคน: แต่ละคนเริ่มจากแบบฟอร์มเปล่า ทำเฉพาะ Controls และ Finding ส่วนของตัวเอง แล้วส่ง JSON ให้ audit lead — lead เปิดงานหลักก่อน แล้วเลือกไฟล์ของทุกคนที่นี่ ทำซ้ำได้ทุกวัน แอปใช้ของที่แก้ล่าสุดและแสดงสรุปก่อนยืนยัน · ควรรวมให้ครบก่อนดำเนินการต่อ',
+        h('div', {}, h('button', { class: 'btn', onclick: () => $('#mergeFiles').click() }, 'เลือกไฟล์ JSON ของทีม…'),
+          mergeUndo ? [' ', h('button', { class: 'btn danger', onclick: undoMerge }, 'ย้อนการรวมครั้งล่าสุด')] : null)),
       h('div', { class: 'card privacy' },
         h('h3', {}, '🔒 ข้อมูลไม่ออกจากเครื่องของคุณ'),
         h('ul', {},
-          h('li', {}, 'หน้าเว็บนี้ทำงานในเบราว์เซอร์ทั้งหมด ไม่มี server และไม่มีการส่งข้อมูลไปที่ใด (บังคับด้วย Content-Security-Policy: connect-src \'none\')'),
+          h('li', {}, 'หน้าเว็บนี้ทำงานในเบราว์เซอร์ทั้งหมด ไม่มี server — โค้ดของแอปไม่มีคำสั่งส่งข้อมูลออก และ Content-Security-Policy ปิดการเชื่อมต่อเบื้องหลังทุกชนิด (connect-src \'none\': fetch / XHR / WebSocket รวมถึงรูปภาพและ form ภายนอก)'),
+          h('li', {}, 'สำหรับงานจริง แนะนำใช้ไฟล์ zip ของ release ที่ตรวจแล้วแบบ offline (ดับเบิลคลิก index.html) — หน้า GitHub Pages เปลี่ยนตามโค้ดล่าสุดใน repo เสมอ'),
           h('li', {}, 'ไม่มีการบันทึกข้อมูลในเบราว์เซอร์ (ไม่ใช้ localStorage / IndexedDB / cookie) — ปิดแท็บแล้วข้อมูลหายทันที'),
           h('li', {}, 'เก็บงานด้วยปุ่ม "บันทึกงาน (JSON)" และ "Export xlsx" — ไฟล์ทั้งสองมีข้อมูลการตรวจสอบ ควรเก็บตามนโยบายข้อมูลลับของบริษัท'))));
   }
@@ -653,7 +695,7 @@
   function refreshBasicIssues() {
     const box = $('#basicIssues');
     if (!box) return;
-    const list = validate().filter(i => i.tab === 'basic');
+    const list = validate().filter(i => i.tab === 'basic' && i.level !== 'info');
     box.replaceChildren(...(list.length ? [h('strong', {}, 'สิ่งที่ต้องตรวจในแท็บนี้'), h('ul', {}, list.map(i => h('li', { class: i.level }, i.msg)))] : [h('span', { class: 'ok-text' }, '✓ ข้อมูลในแท็บนี้ผ่านเกณฑ์ตรวจเบื้องต้น')]));
   }
   function visibleRowCount(sheet, rows, cols, min = 3) {
@@ -703,29 +745,161 @@
   }
 
   // ---------------- tab: scope ----------------
+  function scopeInfo() { return state.scope || (state.scope = freshScopeInfo()); }
+  /** ระบบที่ "ควร" อยู่ในขอบเขตตามประเภทธุรกิจที่เลือก — รวมตัวซ้ำระหว่างประเภทเป็นรายการเดียว */
+  function recommendedSystems(types = scopeInfo().types) {
+    const map = new Map();
+    for (const t of tpl.scopeTypes) {
+      if (!types.includes(t.name)) continue;
+      for (const x of t.systems) {
+        if (!map.has(x.system)) map.set(x.system, { system: x.system, option: x.option, sources: [] });
+        map.get(x.system).sources.push({ type: t.name, ref: x.ref, desc: x.desc });
+      }
+    }
+    return map;
+  }
+  const scopeCell = (col, r) => getVal(T.scope.sheet, col + r);
+  const scopeRowEmpty = r => !T.scope.cols.some(c => scopeCell(c.col, r));
+  const scopeRowOf = system => T.scope.rows.find(r => clean(scopeCell('C', r)) === system);
+  function missingSystems() { return [...recommendedSystems().values()].filter(x => !scopeRowOf(x.system)); }
+  /** เติมระบบลงแถวว่างแรก (เฉพาะช่อง C) — ไม่ทับแถวที่มีข้อมูล · คืน false ถ้าตารางเต็ม */
+  function addScopeSystem(x) {
+    if (scopeRowOf(x.system)) return true;
+    const r = T.scope.rows.find(scopeRowEmpty);
+    if (!r) return false;
+    setVal(T.scope.sheet, 'C' + r, x.option);
+    const info = scopeInfo();
+    if (!info.auto.includes(x.system)) info.auto.push(x.system);
+    return true;
+  }
+  /** ลบแถวแล้วเลื่อนแถวล่างขึ้นมา (เฉพาะคอลัมน์ที่กรอก B–G ไม่แตะเลขลำดับในคอลัมน์ A) */
+  function removeScopeRow(r) {
+    const rows = T.scope.rows, S = T.scope.sheet;
+    const system = clean(scopeCell('C', r));
+    for (let i = rows.indexOf(r); i < rows.length; i++) {
+      for (const c of T.scope.cols) setVal(S, c.col + rows[i], i + 1 < rows.length ? getVal(S, c.col + rows[i + 1]) : '');
+    }
+    const info = scopeInfo();
+    if (!scopeRowOf(system)) info.auto = info.auto.filter(x => x !== system);
+  }
+  function toggleScopeType(name, on) {
+    const info = scopeInfo();
+    const before = recommendedSystems();
+    info.types = tpl.scopeTypes.map(t => t.name).filter(n => n === name ? on : info.types.includes(n));
+    markDirty();
+    const after = recommendedSystems();
+    if (on) {
+      const added = [], full = [];
+      for (const x of after.values()) {
+        if (before.has(x.system) || scopeRowOf(x.system)) continue; // มีในตารางแล้ว หรือผู้ใช้เคยลบออกเอง
+        (addScopeSystem(x) ? added : full).push(x.system);
+      }
+      if (added.length) toast(`เติมระบบที่ควรอยู่ในขอบเขต ${added.length} รายการ — กรอกรายละเอียดของแต่ละระบบต่อได้เลย`);
+      if (full.length) toast(`ตารางเต็ม ${T.scope.rows.length} แถว — ยังไม่ได้เติม: ${full.join(', ')}`, 'error');
+      return;
+    }
+    let kept = 0;
+    for (const x of before.values()) {
+      if (after.has(x.system)) continue;
+      const rows = T.scope.rows.filter(r => clean(scopeCell('C', r)) === x.system);
+      const untouched = rows.find(r => T.scope.cols.every(c => c.col === 'C' || !scopeCell(c.col, r)));
+      if (untouched && info.auto.includes(x.system)) { removeScopeRow(untouched); if (rows.length > 1) kept++; }
+      else if (rows.length) kept++;
+      info.auto = info.auto.filter(n => n !== x.system);
+    }
+    if (kept) toast(`คงระบบไว้ในตาราง ${kept} รายการ เพราะกรอกรายละเอียดหรือเพิ่มเองไว้แล้ว — ลบเองได้ที่ปุ่ม "ลบ"`, 'warn');
+  }
+  const shortType = n => { const m = /^\[([^\]]+)\]/.exec(n); return m ? m[1] : n; };
+
   function renderScope() {
     const S = T.scope.sheet, SC = T.scope;
     const letters = tpl.scopeCols.map(c => c.col);
     let shown = visibleRowCount(S, SC.rows, letters);
-    const tbody = h('tbody');
+    const tbody = h('tbody'), missingBox = h('div'), noteBox = h('div');
+    let painters = [];
     const addBtn = h('button', { class: 'btn small', onclick: () => { if (shown < SC.rows.length) { shown++; draw(); } } }, '+ เพิ่มระบบ');
-    function draw() {
-      tbody.replaceChildren(...SC.rows.slice(0, shown).map((r, i) => h('tr', {},
-        h('td', { class: 'num' }, i + 1),
-        tpl.scopeCols.map(c => h('td', {}, cellInput(S, c.col + r, c.type, { options: c.options, rows: 2 }))))));
-      addBtn.disabled = shown >= SC.rows.length;
+
+    function useDesc(r, desc) {
+      const cur = scopeCell('G', r);
+      if (cur && cur !== desc && !confirm('ช่องฟังก์ชันงานมีข้อความอยู่แล้ว — แทนที่ด้วยคำอธิบายของ ก.ล.ต.?')) return;
+      setVal(S, 'G' + r, desc);
+      draw();
     }
-    draw();
+    /** remark ใต้ประเภทระบบ (C) และปุ่มใต้ฟังก์ชันงาน (G) — แสดงบนหน้าจอเท่านั้น ไม่เขียนลงไฟล์ */
+    function paintRow(r, cBox, gBox) {
+      const rec = recommendedSystems().get(clean(scopeCell('C', r)));
+      cBox.replaceChildren(); gBox.replaceChildren();
+      if (!rec) return;
+      const descs = [...new Set(rec.sources.map(x => x.desc).filter(Boolean))];
+      cBox.append(h('div', { class: 'rec-note' },
+        h('strong', {}, rec.system),
+        h('div', {}, 'ระบบที่', h('u', {}, 'ควร'), 'อยู่ในขอบเขตตาม ก.ล.ต.'),
+        rec.sources.map(x => h('div', {}, `${shortType(x.type)} · `, h('span', { class: 'cellref' }, x.ref)))));
+      gBox.append(h('div', { class: 'rec-note' }, descs.map(d => h('div', { class: 'rec-desc' },
+        h('span', {}, descs.length > 1 ? h('strong', {}, rec.sources.filter(x => x.desc === d).map(x => shortType(x.type)).join(', ') + ': ') : 'คำอธิบายของ ก.ล.ต.: ', d), ' ',
+        h('button', { class: 'linkbtn', onclick: () => useDesc(r, d) }, 'ใช้คำอธิบายนี้')))));
+    }
+    function paintMissing() {
+      const info = scopeInfo(), list = missingSystems();
+      missingBox.replaceChildren(...(list.length ? [h('div', { class: 'card scope-missing' },
+        h('h3', {}, `ระบบแนะนำที่ไม่ได้นำเข้าขอบเขต (${list.length})`),
+        h('p', { class: 'hint' }, 'ก.ล.ต. ใช้คำว่า "ที่ควร" จึงไม่บังคับ — ใส่เหตุผลไว้อ้างอิงได้ (เก็บใน JSON เท่านั้น ไม่ถูก export ลงไฟล์ ก.ล.ต.)'),
+        list.map(x => h('div', { class: 'miss-row' },
+          h('div', {}, h('strong', {}, x.system), h('div', { class: 'muted small' }, x.sources.map(y => `${shortType(y.type)} · ${y.ref}`).join(' / '))),
+          h('input', { type: 'text', value: info.reasons[x.system] || '', placeholder: 'เหตุผล เช่น บริษัทไม่มีระบบนี้', 'aria-label': 'เหตุผลที่ไม่นำเข้าขอบเขต: ' + x.system,
+            oninput: e => { if (e.target.value) info.reasons[x.system] = e.target.value; else delete info.reasons[x.system]; markDirty(); } }),
+          h('button', { class: 'btn small', onclick: () => {
+            if (!addScopeSystem(x)) { toast(`ตารางเต็ม ${SC.rows.length} แถว`, 'error'); return; }
+            refit(); draw();
+          } }, '+ เพิ่มเข้าขอบเขต'))))] : []));
+    }
+    function paintNotes() {
+      const notes = tpl.scopeTypes.filter(t => scopeInfo().types.includes(t.name)).flatMap(t => t.notes.map(n => ({ t, n })));
+      noteBox.replaceChildren(...notes.map(({ t, n }) => h('p', { class: 'rec-note' }, h('strong', {}, t.name + ': '), n.system, n.desc ? ` (${n.desc})` : '', ' ', h('span', { class: 'cellref' }, n.ref))));
+    }
+    function repaint() { painters.forEach(f => f()); paintMissing(); }
+    function refit() { shown = visibleRowCount(S, SC.rows, letters); }
+    function removeRow(r) {
+      const hasDetail = SC.cols.some(c => c.col !== 'C' && scopeCell(c.col, r));
+      if (hasDetail && !confirm(`ลบระบบแถวที่ ${SC.rows.indexOf(r) + 1} พร้อมรายละเอียดที่กรอกไว้?`)) return;
+      if (scopeRowEmpty(r) && SC.rows.indexOf(r) >= shown - 1) shown = Math.max(1, shown - 1);
+      else { removeScopeRow(r); shown = Math.max(1, shown - 1); }
+      draw();
+    }
+    function draw() {
+      painters = [];
+      tbody.replaceChildren(...SC.rows.slice(0, shown).map((r, i) => {
+        const cBox = h('div'), gBox = h('div');
+        painters.push(() => paintRow(r, cBox, gBox));
+        return h('tr', {},
+          h('td', { class: 'num' }, i + 1, h('div', {}, h('button', { class: 'linkbtn danger small', title: 'ลบแถวนี้', 'aria-label': `ลบระบบแถวที่ ${i + 1}`, onclick: () => removeRow(r) }, 'ลบ'))),
+          tpl.scopeCols.map(c => h('td', {},
+            cellInput(S, c.col + r, c.type, { options: c.options, rows: 2, after: c.col === 'C' ? repaint : null }),
+            c.col === 'C' ? cBox : c.col === 'G' ? gBox : null)));
+      }));
+      addBtn.disabled = shown >= SC.rows.length;
+      repaint();
+    }
+    draw(); paintNotes();
+    const picker = tpl.scopeTypes.length ? h('div', { class: 'card' },
+      h('h3', {}, 'ประเภทธุรกิจที่ตรวจ'),
+      h('p', { class: 'hint' }, 'เลือกได้มากกว่า 1 ประเภท — แอปจะเติมระบบที่', h('u', {}, 'ควร'), `อยู่ในขอบเขตตาม sheet "${T.criticalSystems.sheet}" ลงตารางให้ โดยไม่ทับแถวที่กรอกไว้ · ลบระบบที่บริษัทไม่มีออกได้ · ประเภทที่เลือกเก็บใน JSON เท่านั้น (แบบฟอร์มไม่มีช่องนี้)`),
+      h('div', { class: 'type-list' }, tpl.scopeTypes.map(t => h('label', {},
+        h('input', { type: 'checkbox', checked: scopeInfo().types.includes(t.name), onchange: e => { toggleScopeType(t.name, e.target.checked); refit(); draw(); paintNotes(); } }),
+        h('span', {}, t.name, t.systems.length ? h('span', { class: 'muted small' }, ` ${t.systems.length} ระบบ`) : null)))),
+      noteBox) : null;
     return h('section', { class: 'page' },
       h('h2', {}, '3. ระบบ IT ที่อยู่ในขอบเขตของการตรวจสอบ'),
       tpl.scopeNote ? h('div', { class: 'card muted pre' }, tpl.scopeNote) : null,
+      picker,
       h('div', { class: 'card' },
         h('div', { class: 'tablewrap' },
           h('table', { class: 'grid-table scope' },
             h('thead', {}, h('tr', {}, h('th', {}, '#'), tpl.scopeCols.map(c => h('th', {}, c.label)))),
             h('tbody', { class: 'examples' }, tpl.scopeExamples.map(ex => h('tr', {}, h('td', { class: 'num' }, 'ตัวอย่าง'), ex.map(v => h('td', {}, v))))),
             tbody)),
-        addBtn));
+        addBtn),
+      missingBox);
   }
 
   // ---------------- tab: controls ----------------
@@ -964,6 +1138,7 @@
     const d = drawer, c = d.control;
     const f = state.findings.find(x => x.uid === d.pick);
     if (!f) return;
+    if (hasText(d.f) && !confirm('ข้อความที่พิมพ์ไว้ในแท็บ "สร้าง Finding ใหม่" จะไม่ถูกบันทึก — ผูกกับ Finding ที่เลือกต่อไหม?')) return;
     const ids = parseIds(f.C);
     if (!ids.includes(c.id)) ids.push(c.id);
     f.C = ids.join(', ');
@@ -1064,12 +1239,15 @@
   function stat(label, n, cls = '') { return h('div', { class: 'stat ' + cls }, h('span', { class: 'n' }, n), h('span', { class: 'l' }, label)); }
   function findingCard(f, i, redraw, redrawSummary) {
     const row = T.findings.rows[i];
-    const ids = parseIds(f.C).filter(id => tpl.controlsById[id]);
+    const chipsBox = h('span', { class: 'chips' });
+    const paintChips = () => chipsBox.replaceChildren(...parseIds(f.C).filter(id => tpl.controlsById[id])
+      .map(id => h('button', { class: 'chip', title: 'ไปที่ข้อนี้ในหน้า Controls', onclick: () => gotoControl(id) }, '→ ' + id)));
+    paintChips();
     const card = h('article', { class: 'finding' + (isOverdue(f) ? ' overdue' : ''), id: 'fd-' + f.uid },
       h('header', {},
         h('span', { class: 'cid' }, `Finding #${i + 1}`),
         h('span', { class: 'muted small' }, `→ ${T.findings.sheet} แถว ${row}`),
-        ids.length ? h('span', { class: 'chips' }, ids.map(id => h('button', { class: 'chip', title: 'ไปที่ข้อนี้ในหน้า Controls', onclick: () => gotoControl(id) }, '→ ' + id))) : null,
+        chipsBox,
         h('span', { class: 'spacer' }),
         h('button', { class: 'linkbtn', disabled: i === 0, onclick: () => { [state.findings[i - 1], state.findings[i]] = [state.findings[i], state.findings[i - 1]]; markDirty(); redraw(); } }, '↑'),
         h('button', { class: 'linkbtn', disabled: i === state.findings.length - 1, onclick: () => { [state.findings[i + 1], state.findings[i]] = [state.findings[i], state.findings[i + 1]]; markDirty(); redraw(); } }, '↓'),
@@ -1078,7 +1256,7 @@
         rerender: redraw,
         onChange: k => {
           if (k === 'F' || k === 'H' || k === 'status') { card.classList.toggle('overdue', isOverdue(f)); redrawSummary(); }
-          if (k === 'C') { /* chips อัปเดตตอนวาดใหม่ */ }
+          if (k === 'C') paintChips();
         },
       }));
     return card;
@@ -1104,6 +1282,9 @@
     if (g('E23') && (g('E23') < DR.min || g('E23') > DR.auditEndMax)) add('error', 'basic', `วันสุดท้ายของการตรวจ (E23) ต้องอยู่ระหว่าง ${DR.min} ถึง ${DR.auditEndMax}`);
     if (g('C23') && g('E23') && g('E23') < g('C23')) add('error', 'basic', 'วันสุดท้ายของการตรวจ (E23) อยู่ก่อนวันเริ่มตรวจ (C23)');
     for (const r of ['I16', 'I18']) if (g(r) && g(r) < DR.min) add('error', 'basic', `วันที่เสนอคณะกรรมการ (${r}) ต้องไม่ก่อน ${DR.min}`);
+    const beYear = v => /^\d{4}/.test(v || '') && +v.slice(0, 4) > 2100;
+    for (const r of ['C23', 'E23', 'I16', 'I18']) if (beYear(g(r))) add('error', 'basic', `วันที่ (${r}) ปี ${g(r).slice(0, 4)} ดูเหมือนเป็นปี พ.ศ. — แบบฟอร์มใช้ปี ค.ศ. (เช่น 2026)`);
+    if (g('C26') && g('C26') === T.rlaDefault) add('info', 'basic', `ระดับ RLA เป็น "${g('C26')}" ซึ่งเป็นค่าเริ่มต้นที่มากับแบบฟอร์มด้วย — ตรวจว่าตรงกับผลประเมิน RLA ของบริษัท`);
     if (!g('I16') && !g('I18')) add('warn', 'basic', 'ยังไม่ระบุวันที่เสนอผลต่อคณะกรรมการ (I16) หรือ Audit Committee (I18)');
     const boardMax = [g('I16'), g('I18')].filter(Boolean).sort().pop();
     if (boardMax && g('E23') && g('E23') > boardMax) add('warn', 'basic', 'วันที่เสนอต่อคณะกรรมการ/AC อยู่ก่อนวันสุดท้ายของการตรวจ (แบบฟอร์มจะขึ้นข้อความเตือนที่ H21)');
@@ -1126,6 +1307,12 @@
       const gv = c => getVal(SC.sheet, c + r);
       if (!gv('B') || !gv('C') || !gv('E') || !gv('F')) add('warn', 'scope', `ระบบแถว ${r}: ข้อมูลยังไม่ครบ (ลักษณะ/ประเภท/ชื่อผลิตภัณฑ์/รูปแบบการใช้งาน)`);
       if (/อื่น/.test(gv('C')) && !gv('D')) add('warn', 'scope', `ระบบแถว ${r}: เลือก "ระบบอื่น ๆ" แต่ยังไม่ระบุประเภทระบบ (คอลัมน์ D)`);
+    }
+    // ก.ล.ต. ใช้คำว่า "ที่ควร" → เป็นข้อสังเกต ไม่ใช่ข้อผิดพลาด
+    if (tpl.scopeTypes.length && !scopeInfo().types.length) add('info', 'scope', 'ยังไม่ได้เลือกประเภทธุรกิจ จึงยังไม่ได้เทียบกับระบบที่ควรอยู่ในขอบเขตตาม sheet "3.1 Critical Systems"');
+    for (const x of missingSystems()) {
+      const why = clean(scopeInfo().reasons[x.system]);
+      add('info', 'scope', `"${x.system}" เป็นระบบที่ควรอยู่ในขอบเขต (${x.sources.map(y => y.ref).join(', ')}) แต่ไม่ได้นำเข้า — ${why ? 'เหตุผล: ' + why : 'ยังไม่ได้ระบุเหตุผล'}`);
     }
 
     // controls
@@ -1156,6 +1343,7 @@
       if (!f.G) miss.push('แผนแก้ไข');
       if (!f.H) miss.push('วันที่แล้วเสร็จ');
       if (miss.length) add('error', 'findings', `${n}: ยังไม่ได้กรอก ${miss.join(', ')}`);
+      if (beYear(f.H)) add('error', 'findings', `${n}: กำหนดเสร็จปี ${f.H.slice(0, 4)} ดูเหมือนเป็นปี พ.ศ. — แบบฟอร์มใช้ปี ค.ศ.`);
       const bad = ids.filter(id => !tpl.controlsById[id]);
       if (bad.length) add('error', 'findings', `${n}: ไม่พบ control ID ${bad.join(', ')}`);
       const okRated = ids.filter(id => tpl.controlsById[id] && ['Yes', 'M3', 'M4', 'M5'].includes(ctlValue(tpl.controlsById[id])));
@@ -1191,7 +1379,7 @@
           h('thead', {}, h('tr', {}, ['Sheet', 'หมวด', 'ประเมินแล้ว', 'Yes/M3+', 'Partial/M2', 'No/M1', 'N/A', 'ว่าง'].map(x => h('th', {}, x)))),
           h('tbody', {}, rows),
           h('tfoot', {}, h('tr', {}, h('td', {}, 'รวม'), h('td'), h('td'), h('td', { class: 'num ok' }, dist.ok), h('td', { class: 'num part' }, dist.part), h('td', { class: 'num gap' }, dist.gap), h('td', { class: 'num na' }, dist.na), h('td', { class: 'num' }, dist.blank))))),
-        h('p', { class: 'hint' }, 'คะแนนและ Compliance % ตามสูตรของ ก.ล.ต. ดูได้ใน sheet "6. Result" หลังเปิดไฟล์ที่ Export ด้วย Excel (รายงานสรุปในหน้านี้จะทำใน Phase 2)')),
+        h('p', { class: 'hint' }, 'คะแนนและ Compliance % ตามสูตรของ ก.ล.ต. ดูได้ที่แท็บ "6. รายงาน" หรือใน sheet "6. Result" หลังเปิดไฟล์ที่ Export ด้วย Excel')),
       h('div', { class: 'card' },
         h('h3', {}, `รายการตรวจ (${issues.filter(i => i.level === 'error').length} ต้องแก้ · ${issues.filter(i => i.level === 'warn').length} ควรตรวจ · ${issues.filter(i => i.level === 'info').length} ข้อสังเกต)`),
         issues.length ? h('ul', { class: 'issues-list' }, issues.map(i => h('li', { class: i.level },
@@ -1201,7 +1389,11 @@
       h('div', { class: 'card' },
         h('button', { class: 'btn primary', onclick: exportXlsx }, 'Export xlsx'), ' ',
         h('button', { class: 'btn', onclick: saveJson }, 'บันทึกงาน (JSON)'),
-        h('p', { class: 'hint' }, 'Export ได้แม้ยังมีประเด็นค้าง (ไฟล์ทำงานระหว่างทาง)')));
+        h('p', { class: 'hint' }, 'Export ได้แม้ยังมีประเด็นค้าง (ไฟล์ทำงานระหว่างทาง)')),
+      h('div', { class: 'card presubmit' },
+        h('h3', {}, 'ก่อนนำส่งไฟล์: เปิดด้วย Excel แล้วกด Save 1 ครั้ง'),
+        h('p', {}, 'แอปกรอกเฉพาะช่องที่แบบฟอร์มเปิดให้กรอก และไม่แตะสูตรของ ก.ล.ต. — ผลของ sheet สรุป ("6. Result", "RawData", กราฟ) จึงถูกคำนวณและบันทึกลงไฟล์ตอนที่ Excel เปิดไฟล์และ Save'),
+        h('p', { class: 'muted' }, 'ถ้าส่งไฟล์ที่ Export โดยยังไม่เคยเปิดใน Excel ค่าสรุปที่เก็บอยู่ในไฟล์จะยังเป็นของแบบฟอร์มเปล่า (ระบบที่อ่านไฟล์โดยไม่คำนวณสูตร และตัวดูไฟล์ในอีเมล/มือถือ จะเห็นค่าเปล่า)')));
   }
 
   // ---------------- file I/O ----------------
@@ -1223,7 +1415,7 @@
     const newTpl = await parseTemplate(newWb);
     const st = await readExistingValues(newWb, newTpl);
     const revision = await detectRevision(newWb);
-    wb = newWb; tpl = newTpl; tplFileName = name; tplSource = source; state = st; dirty = false; ctlSheet = null; lastCtlSheet = null;
+    wb = newWb; tpl = newTpl; tplFileName = name; tplSource = source; adoptState(st); mergeUndo = null; dirty = false; ctlSheet = null; lastCtlSheet = null;
     seedVisited();
     tplMeta = { sha256: hex, meta: newWb.meta || {}, revision, size: buf.byteLength };
     if (source === 'file' && revision.status === 'older') toast(`⚠ ไฟล์นี้เป็นแบบฟอร์ม${revision.label} — ดูคำแนะนำที่หน้าเริ่มต้น`, 'error');
@@ -1265,10 +1457,12 @@
   /** ย้ายข้อมูลที่กรอกอยู่ (รวม JSON-only fields) ไปไว้บนแบบฟอร์มฉบับที่ฝังไว้ — ผังเซลล์ของสองฉบับเหมือนกัน */
   async function migrateToEmbedded() {
     if (!confirm('ย้ายข้อมูลที่กรอกอยู่ทั้งหมดไปใช้แบบฟอร์มฉบับที่ฝังไว้ (แก้ไข 22 ก.ย. 2026)?\nข้อมูลไม่หาย — Export ครั้งต่อไปจะใช้ฉบับใหม่เป็นฐาน')) return;
-    const keep = state, oldName = tplFileName;
+    const keep = state, oldName = tplFileName, keepVisited = [...visited];
     try {
       await loadTemplateBuffer(await embeddedBuffer(), EMBEDDED_TEMPLATE.fileName, 'embedded', true);
-      state = keep;
+      adoptState(keep);
+      seedVisited();
+      keepVisited.forEach(v => visited.add(v));
       markDirty();
       toast(`ย้ายข้อมูลจาก ${oldName} ไปแบบฟอร์มฉบับที่ฝังไว้แล้ว — อย่าลืมบันทึกงาน (JSON)`);
       render();
@@ -1287,23 +1481,47 @@
       toast('โหลดแบบฟอร์มที่ฝังไว้ไม่สำเร็จ: ' + err.message, 'error');
     }
   }
-  function hasData() { return Object.keys(state.cells).length || state.findings.length || Object.keys(state.notes).length; }
+  function hasData() {
+    // ไม่นับ C26 ที่ยังเป็นค่าเริ่มต้นของแบบฟอร์ม (ไม่ใช่ข้อมูลที่ผู้ใช้กรอก)
+    const n = Object.entries(state.cells).reduce((sum, [sh, o]) =>
+      sum + Object.keys(o).filter(ref => !(sh === T.basic.sheet && ref === 'C26' && o[ref] === T.rlaDefault)).length, 0);
+    return n || state.findings.length || Object.keys(state.notes).length || scopeInfo().types.length;
+  }
 
   // ---------------- tab: reports (Phase 2) ----------------
   let reportKind = 'summary';
+  let dailyDay = '';        // '' = วันนี้ (ไม่เก็บใน JSON เพื่อไม่ให้ค้างเป็นวันเก่า)
+  let dailyDetail = true;   // แสดงข้อความของ Finding ใหม่
   function reportCtx() {
     const rs = state.report || (state.report = freshReportSettings());
     return {
       h, T, tpl, state, getVal, ctlValue, parseIds,
       settings: { asOf: rs.asOf || todayISO(), includeNotes: !!rs.includeNotes },
       score: Scoring.compute(tpl.controls, ctlValue, getVal(T.basic.sheet, 'C26')),
+      daily: { day: dailyDay || todayISO(), detail: dailyDetail, log: state.log, applies: c => isApplicable(c, companyCol()) },
     };
+  }
+  async function copyDaily() {
+    const text = Reports.dailyText(reportCtx());
+    let ok = false;
+    try { await navigator.clipboard.writeText(text); ok = true; } catch (e) {
+      const ta = h('textarea', { class: 'offscreen' }, text);
+      document.body.append(ta); ta.select();
+      try { ok = document.execCommand('copy'); } catch (e2) { ok = false; }
+      ta.remove();
+    }
+    toast(ok ? 'คัดลอกสรุปแล้ว — วางในแชทหรืออีเมลได้เลย' : 'เบราว์เซอร์ไม่อนุญาตให้คัดลอก', ok ? 'info' : 'error');
   }
   function renderReports() {
     const rs = state.report || (state.report = freshReportSettings());
     const setRs = (k, v) => { rs[k] = v; markDirty(); drawPreview(); };
     const preview = h('div', { class: 'paper-wrap' });
+    const dailyBar = h('div', { class: 'card daily-bar' },
+      h('label', {}, 'วันที่สรุป ', h('input', { type: 'date', value: dailyDay || todayISO(), onchange: e => { dailyDay = e.target.value === todayISO() ? '' : e.target.value; drawPreview(); } })),
+      h('label', {}, h('input', { type: 'checkbox', checked: dailyDetail, onchange: e => { dailyDetail = e.target.checked; drawPreview(); } }), ' แสดงข้อความของ Finding ใหม่'),
+      h('button', { class: 'btn', onclick: copyDaily }, 'คัดลอกเป็นข้อความ'));
     function drawPreview() {
+      dailyBar.hidden = reportKind !== 'daily';
       const rep = Reports.build(reportKind, reportCtx());
       preview.replaceChildren(h('div', { class: 'paper ' + rep.orientation }, rep.el));
     }
@@ -1320,10 +1538,13 @@
           h('label', { class: 'field check' }, h('input', { type: 'checkbox', checked: !!rs.includeNotes, onchange: e => setRs('includeNotes', e.target.checked) }), h('span', {}, 'รวมบันทึกผู้ตรวจ (working note / evidence ref) ในรายงาน Detailed'))),
         h('p', { class: 'hint' }, 'พิมพ์ด้วย Chrome หรือ Edge → เลือก "Save as PDF" · ปิดตัวเลือก "Headers and footers" ของเบราว์เซอร์ (รายงานมีหัว/ท้ายกระดาษของตัวเองพร้อมเลขหน้า X/Y) · ป้าย "ข้อมูลลับ — ใช้ภายในเท่านั้น" อยู่ทุกหน้า')),
       h('div', { class: 'report-bar' }, kindBtns, h('button', { class: 'btn primary', onclick: () => printReport(reportKind) }, '🖨 พิมพ์ / Save as PDF')),
+      dailyBar,
       preview);
   }
   function cssStr(s) { return '"' + String(s || '').replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/[\r\n]+/g, ' ') + '"'; }
+  let printCleanup = null;
   function printReport(kind) {
+    if (printCleanup) printCleanup(); // ล้างของรอบก่อน (กรณีเบราว์เซอร์ไม่ส่ง afterprint)
     const ctx = reportCtx();
     const rep = Reports.build(kind, ctx);
     const rs = state.report || freshReportSettings();
@@ -1340,15 +1561,19 @@
     document.adoptedStyleSheets = [sheet];
     const oldTitle = document.title;
     document.title = rep.fileTitle;
+    // ล้างหน้าพิมพ์เมื่อเบราว์เซอร์แจ้งว่าพิมพ์เสร็จ (afterprint) — ไม่ใช้การจับเวลา เพราะบางเบราว์เซอร์เปิดหน้าต่างพิมพ์แบบไม่บล็อก
     const cleanup = () => {
+      if (printCleanup !== cleanup) return;
+      printCleanup = null;
+      window.removeEventListener('afterprint', cleanup);
       document.body.classList.remove('print-mode');
       document.adoptedStyleSheets = [];
       $('#printArea').replaceChildren();
       document.title = oldTitle;
     };
-    window.__lastPrint = { kind, cleanup };
+    printCleanup = cleanup;
+    window.addEventListener('afterprint', cleanup);
     window.print();
-    if (!window.__keepPrintArea) setTimeout(cleanup, 500);
   }
 
   function saveJson() {
@@ -1357,13 +1582,65 @@
       app: T.appId, schemaVersion: SCHEMA_VERSION, formVersion: tpl.version,
       savedAt: new Date().toISOString(),
       note: 'ไฟล์นี้มีข้อมูลการตรวจสอบ — เก็บตามนโยบายข้อมูลลับของบริษัท',
-      cells: state.cells, findings: state.findings, notes: state.notes, report: state.report,
+      cells: state.cells, findings: state.findings, notes: state.notes, report: state.report, scope: scopeInfo(), log: state.log,
     };
     download(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }), `ITAudit2569_work_${stamp()}.json`);
     dirty = false; updateHeader();
     toast('บันทึกงาน (JSON) แล้ว');
   }
 
+  /** ตรวจรูปร่างและชนิดข้อมูลของ JSON ที่โหลด (ไฟล์อาจถูกแก้ด้วยมือ) — เก็บเฉพาะสิ่งที่แอปรู้จัก และแปลงค่าเป็นข้อความ */
+  function sanitizeLoaded(data) {
+    const str = v => (v === null || v === undefined) ? '' : String(v);
+    const isObj = o => o && typeof o === 'object' && !Array.isArray(o);
+    const badKey = k => k === '__proto__' || k === 'constructor' || k === 'prototype';
+    const cells = {};
+    for (const [sheet, o] of Object.entries(isObj(data.cells) ? data.cells : {})) {
+      if (badKey(sheet) || !isObj(o)) continue;
+      for (const [ref, v] of Object.entries(o)) {
+        if (!/^[A-Z]{1,3}\d{1,7}$/.test(ref) || isObj(v) || Array.isArray(v) || str(v) === '') continue;
+        (cells[sheet] || (cells[sheet] = {}))[ref] = str(v);
+      }
+    }
+    const seen = new Set();
+    const findings = (Array.isArray(data.findings) ? data.findings : []).filter(isObj).map(f => {
+      const n = newFinding();
+      for (const k of ['B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'closed']) if (f[k] !== undefined && !isObj(f[k])) n[k] = str(f[k]);
+      n.status = f.status === 'Closed' ? 'Closed' : 'Open';
+      if (typeof f.uid === 'string' && /^[\w-]{1,40}$/.test(f.uid) && !seen.has(f.uid)) n.uid = f.uid;
+      seen.add(n.uid);
+      return n;
+    });
+    const notes = {};
+    for (const [id, o] of Object.entries(isObj(data.notes) ? data.notes : {})) {
+      if (badKey(id) || !isObj(o)) continue;
+      const n = {};
+      if (o.note && !isObj(o.note)) n.note = str(o.note);
+      if (o.evidence && !isObj(o.evidence)) n.evidence = str(o.evidence);
+      if (Object.keys(n).length) notes[id] = n;
+    }
+    const r = isObj(data.report) ? data.report : {};
+    const report = { docCode: isObj(r.docCode) ? '' : str(r.docCode), reportRef: isObj(r.reportRef) ? '' : str(r.reportRef), asOf: /^\d{4}-\d{2}-\d{2}$/.test(str(r.asOf)) ? str(r.asOf) : '', includeNotes: r.includeNotes === true };
+    const sc = isObj(data.scope) ? data.scope : {};
+    const strList = a => [...new Set((Array.isArray(a) ? a : []).filter(x => typeof x === 'string'))];
+    const scope = { types: strList(sc.types), auto: strList(sc.auto), reasons: {} };
+    for (const [k, v] of Object.entries(isObj(sc.reasons) ? sc.reasons : {})) if (!badKey(k) && typeof v === 'string' && v) scope.reasons[k] = v;
+    return { cells, findings, notes, report, scope, log: Merge.sanitizeLog(data.log) };
+  }
+
+  /** แปลงข้อมูลจาก JSON เป็นงานที่ใช้ได้ — ใช้ร่วมกันทั้งการโหลดและการรวมงาน */
+  function readWork(data) {
+    const st = sanitizeLoaded(data);
+    st.scope.types = st.scope.types.filter(n => tpl.scopeTypes.some(t => t.name === n));
+    // ผลประเมินของ control ต้องเป็นค่าที่แบบฟอร์มรับเท่านั้น (ค่าอื่นจาก JSON ที่ถูกแก้ด้วยมือจะถูกทิ้ง)
+    let dropped = 0;
+    for (const c of tpl.controls) {
+      const v = st.cells[c.sheet] && st.cells[c.sheet][c.cell];
+      const ok = c.type === 'Maturity' ? ['M1', 'M2', 'M3', 'M4', 'M5', 'N/A'] : ['Yes', 'Partial', 'No', 'N/A'];
+      if (v !== undefined && (c.fixed || !ok.includes(v))) { delete st.cells[c.sheet][c.cell]; dropped++; }
+    }
+    return { st, dropped };
+  }
   async function loadJsonFile(file) {
     try {
       const data = JSON.parse(await file.text());
@@ -1372,7 +1649,11 @@
       // ยังไม่ได้เลือกแบบฟอร์ม → ใช้แบบฟอร์มที่ฝังไว้เป็นฐาน
       if (!tpl) await loadTemplateBuffer(await embeddedBuffer(), EMBEDDED_TEMPLATE.fileName, 'embedded', true);
       if (data.formVersion && tpl.version && data.formVersion !== tpl.version) toast(`คำเตือน: JSON บันทึกจากแบบฟอร์ม "${data.formVersion}" แต่ไฟล์ที่โหลดอยู่คือ "${tpl.version}"`, 'error');
-      state = { cells: data.cells || {}, findings: (data.findings || []).map(f => Object.assign(newFinding(), f)), notes: data.notes || {}, report: Object.assign(freshReportSettings(), data.report || {}) };
+      if (Number(data.schemaVersion) > SCHEMA_VERSION) toast('คำเตือน: ไฟล์ JSON นี้บันทึกจากเครื่องมือเวอร์ชันใหม่กว่า — ข้อมูลบางส่วนอาจไม่ถูกอ่าน', 'error');
+      const { st, dropped } = readWork(data);
+      adoptState(st); mergeUndo = null;
+      if (dropped) toast(`ข้ามผลประเมิน ${dropped} ข้อใน JSON ที่ไม่ใช่ค่าที่แบบฟอร์มรับ`, 'error');
+      if (state.findings.length > T.findings.rows.length) toast(`คำเตือน: JSON มี Finding ${state.findings.length} ข้อ เกินที่แบบฟอร์มรองรับ (${T.findings.rows.length})`, 'error');
       seedVisited();
       dirty = false;
       toast(`โหลดงานแล้ว (บันทึกเมื่อ ${data.savedAt ? new Date(data.savedAt).toLocaleString('th-TH') : '-'}) — ฐานแบบฟอร์ม: ${tplSource === 'embedded' ? 'แบบฟอร์มที่ฝังไว้' : tplFileName}`);
@@ -1380,6 +1661,146 @@
     } catch (err) {
       toast('โหลด JSON ไม่สำเร็จ: ' + err.message, 'error');
     }
+  }
+
+  // ---------------- รวมงานจากทีม ----------------
+  async function openMerge(files) {
+    if (drawer) closeDrawer('navigate');
+    try {
+      if (!tpl) await loadTemplateBuffer(await embeddedBuffer(), EMBEDDED_TEMPLATE.fileName, 'embedded', true);
+      const works = [], problems = [];
+      for (const file of files) {
+        try {
+          const data = JSON.parse(await file.text());
+          if (data.app !== T.appId) throw new Error('ไม่ใช่ไฟล์งาน (JSON) ของเครื่องมือนี้');
+          if (data.formVersion && tpl.version && data.formVersion !== tpl.version) throw new Error(`บันทึกจากแบบฟอร์ม "${data.formVersion}" ซึ่งคนละรอบกับงานหลัก`);
+          const { st, dropped } = readWork(data);
+          if (dropped) problems.push(`${file.name}: ข้ามผลประเมิน ${dropped} ข้อที่ไม่ใช่ค่าที่แบบฟอร์มรับ`);
+          if (Merge.aheadOf(st.log, new Date().toISOString())) problems.push(`${file.name}: เวลาที่แก้ล้ำหน้ากว่าเครื่องนี้ — นาฬิกาของเครื่องอาจตั้งไม่ตรง ตรวจรายการ "เปลี่ยน" ให้ละเอียด`);
+          if (!Object.keys(st.log.c).length && !Object.keys(st.log.f).length) problems.push(`${file.name}: ไม่มีเวลาที่แก้ (บันทึกจากรุ่นก่อน v2.4.0 หรือยังไม่ได้ประเมิน) — ถ้าค่าต่างจากงานหลัก แอปจะให้เลือกเอง`);
+          let name = file.name;
+          for (let i = 2; works.some(w => w.name === name); i++) name = `${file.name} (${i})`;
+          works.push({ name, state: st, log: st.log });
+        } catch (err) { problems.push(`${file.name}: อ่านไม่ได้ — ${err.message}`); }
+      }
+      showMerge(works, problems);
+    } catch (err) {
+      console.error(err);
+      toast('รวมงานไม่สำเร็จ: ' + err.message, 'error');
+    }
+  }
+  function applyMerge(rows) {
+    const before = Merge.clone(state);
+    const res = Merge.apply({ state, log: state.log }, rows, tpl, new Date().toISOString());
+    res.state.log = res.log;
+    adoptState(res.state);
+    mergeUndo = before;
+    seedVisited();
+    dirty = true; updateHeader(); render();
+    toast('รวมงานแล้ว — อย่าลืมกด "บันทึกงาน (JSON)" เก็บเป็นไฟล์หลัก', 'info', { label: 'ย้อนการรวม', fn: undoMerge }, 15000);
+  }
+  function undoMerge() {
+    if (!mergeUndo) return;
+    if (!confirm('ย้อนกลับไปก่อนการรวมครั้งล่าสุด?\nสิ่งที่แก้หลังจากรวมจะหายไปด้วย')) return;
+    if (drawer) { drawer.mode = 'cancel'; closeDrawer(); }
+    adoptState(mergeUndo); mergeUndo = null;
+    seedVisited(); dirty = true; updateHeader(); render();
+    toast('ย้อนการรวมแล้ว');
+  }
+  const FIELD_LABEL = { B: 'หมวด', C: 'control ID', D: 'หัวข้อ', E: 'ข้อตรวจพบ', F: 'ระดับ', G: 'แผนแก้ไข', H: 'กำหนดเสร็จ', I: 'หมายเหตุ', status: 'สถานะ', closed: 'วันที่ปิด' };
+  const missingFields = f => ['C', 'B', 'D', 'E', 'F', 'G', 'H'].filter(k => !clean(f[k])).map(k => FIELD_LABEL[k]);
+  function showMerge(works, problems) {
+    const rows = Merge.plan({ state, log: state.log }, works, tpl);
+    const act = rows.filter(r => r.kind !== 'same');
+    const old = $('#mergeDlg'); if (old) old.remove();
+    const when = at => at && at > '2000' ? ` · ${fmtDT(at)}` : '';
+    const errBox = h('p', { class: 'warn-text', role: 'alert' });
+    const countEl = h('span', { class: 'muted' });
+    const okBtn = h('button', { class: 'btn primary' }, 'ยืนยันการรวม');
+
+    /** Finding หลังรวมตามที่ติ๊กไว้ตอนนี้ — ใช้นับจำนวนและหาข้อที่อาจซ้ำ */
+    function finalFindings() {
+      const map = new Map(state.findings.map(f => [f.uid, f]));
+      for (const r of act) if (r.type === 'f' && r.on) { if (r.after) map.set(r.key, r.after); else map.delete(r.key); }
+      return map;
+    }
+    const dupBoxes = [];
+    function refresh() {
+      const fin = finalFindings();
+      for (const { r, box } of dupBoxes) {
+        const ids = r.on && r.after ? parseIds(r.after.C) : [];
+        const hit = [...fin].filter(([uid, f]) => uid !== r.key && parseIds(f.C).some(id => ids.includes(id)));
+        box.replaceChildren(...(hit.length ? [h('span', { class: 'badge-pending' }, 'อาจซ้ำ'), h('span', { class: 'small' }, ` อ้าง control เดียวกับ: ${hit.map(([, f]) => `"${trunc(f.E, 50) || '(ไม่มีข้อความ)'}"`).join(', ')}`)] : []));
+      }
+      const over = fin.size > T.findings.rows.length;
+      errBox.textContent = over ? `รวมแล้วมี Finding ${fin.size} ข้อ เกินที่แบบฟอร์มรองรับ (${T.findings.rows.length}) — ติ๊กบางข้อออกก่อน` : '';
+      const n = act.filter(r => r.on).length;
+      countEl.textContent = `นำเข้า ${n} รายการ`;
+      okBtn.disabled = over || !act.some(r => r.on || r.kind !== 'keep');
+    }
+    const tick = r => h('input', { type: 'checkbox', checked: r.on, 'aria-label': 'นำเข้า ' + r.key, onchange: e => { r.on = e.target.checked; refresh(); } });
+    const show = (r, v) => v ? (r.type === 'n' ? trunc(v, 160) : v) : '(ว่าง)';
+    function scalarRow(r) {
+      const id = r.type === 'n' ? r.key.replace('|note', ' · Working note').replace('|evidence', ' · Evidence ref') : r.key;
+      const pick = r.opts.length > 1
+        ? selectEl(r.opts.map((_, i) => String(i)), String(Math.max(0, r.opts.findIndex(o => o.v === r.pick.v))), v => { r.pick = r.auto && r.opts[+v].v === r.auto.v ? r.auto : r.opts[+v]; }, null)
+        : null;
+      if (pick) pick.querySelectorAll('option').forEach(o => { const c = r.opts[+o.value]; o.textContent = `${show(r, c.v)} — ${c.src}${when(c.at)}`; });
+      return h('tr', {}, h('td', { class: 'num' }, tick(r)), h('td', {}, id),
+        h('td', {}, show(r, r.mine.v), h('div', { class: 'muted small' }, r.mine.v ? 'งานหลัก' + when(r.mine.at) : '')),
+        h('td', {}, pick || [h('strong', {}, show(r, r.pick.v)), h('div', { class: 'muted small' }, r.pick.src + when(r.pick.at))],
+          pick ? h('div', { class: 'warn-text small' }, 'มีมากกว่า 1 ค่า — เลือกของที่แก้ล่าสุดไว้ให้') : null));
+    }
+    const scalarTable = list => h('div', { class: 'tablewrap' }, h('table', { class: 'grid-table' },
+      h('thead', {}, h('tr', {}, ['นำเข้า', 'ข้อ', 'เดิม', 'ใหม่'].map(x => h('th', {}, x)))), h('tbody', {}, list.map(scalarRow))));
+    function findingRow(r) {
+      const f = r.after || r.mine, miss = r.after ? missingFields(r.after) : [];
+      const dup = h('div'); dupBoxes.push({ r, box: dup });
+      const changes = r.mine && r.after ? Merge.FIELDS.filter(k => r.mine[k] !== r.after[k]) : [];
+      return h('div', { class: 'mg-find' }, h('label', {}, tick(r), h('div', {},
+        h('div', {}, h('strong', {}, parseIds(f.C).join(', ') || '(ไม่มี control ID)'), f.F ? h('span', { class: 'rating-' + f.F }, ` ${f.F}`) : null, ' ',
+          miss.length ? h('span', { class: 'badge-pending', title: 'ยังไม่ได้กรอก: ' + miss.join(', ') }, 'ยังไม่ครบ: ' + miss.join(', ')) : null),
+        changes.length ? h('ul', {}, changes.map(k => h('li', {}, `${FIELD_LABEL[k]}: `, h('del', {}, trunc(r.mine[k], 200) || '(ว่าง)'), ' → ', h('strong', {}, trunc(r.after[k], 200) || '(ว่าง)'),
+          r.clash.includes(k) ? h('span', { class: 'warn-text small' }, 'มีคนแก้ช่องนี้มากกว่า 1 คน — ใช้ของที่แก้ล่าสุด') : null)))
+          : h('div', { class: 'pre' }, trunc(f.E, 300) || '(ยังไม่มีข้อตรวจพบ)'),
+        h('div', { class: 'muted small' }, r.srcs.join(', ') + when(r.afterL && r.afterL.at)), dup)));
+    }
+    const GROUPS = [
+      ['ask', 'ต้องเลือกเอง', 'ค่าต่างกันแต่เทียบเวลาไม่ได้ หรือไม่แน่ใจว่าตั้งใจล้างค่า — ค่าเริ่มต้นคือคงงานหลักไว้ ติ๊กถ้าต้องการใช้ค่าจากไฟล์', true],
+      ['add', 'เพิ่ม', '', false], ['change', 'เปลี่ยน', 'ค่าจากไฟล์แก้ทีหลังงานหลัก', true], ['del', 'ลบ', 'ลูกทีมลบหรือล้างรายการที่เคยส่งมา', true],
+      ['keep', 'คงงานหลักไว้', 'ค่าต่างกัน แต่งานหลักแก้ทีหลัง — ติ๊กถ้าต้องการใช้ค่าจากไฟล์แทน', false],
+    ];
+    const sections = GROUPS.map(([k, title, hint, open]) => {
+      const sc = act.filter(r => r.kind === k && r.type !== 'f'), fd = act.filter(r => r.kind === k && r.type === 'f');
+      if (!sc.length && !fd.length) return null;
+      return h('details', { class: 'mg-sec mg-' + k, open: open || (k === 'add' && fd.length > 0) },
+        h('summary', {}, h('strong', {}, title), ` — ผลประเมิน ${sc.filter(r => r.type === 'c').length} · บันทึกผู้ตรวจ ${sc.filter(r => r.type === 'n').length} · Finding ${fd.length}`),
+        hint ? h('p', { class: 'hint' }, hint) : null,
+        fd.map(findingRow),
+        sc.length ? (k === 'add' && sc.length > 12 ? h('details', {}, h('summary', {}, `ดูผลประเมินและบันทึกทีละข้อ (${sc.length})`), scalarTable(sc)) : scalarTable(sc)) : null);
+    });
+    // สรุปราย sheet: แต่ละไฟล์ประเมินมาแล้วกี่ข้อ (นับเฉพาะข้อที่เข้าข่ายตาม RLA ของงานหลัก)
+    const col = companyCol();
+    const sheetRows = tpl.ctlSheets.map(sh => {
+      const list = sh.controls.filter(c => !c.fixed && isApplicable(c, col));
+      return { sh, total: list.length, n: works.map(w => list.filter(c => (w.state.cells[c.sheet] || {})[c.cell]).length) };
+    }).filter(x => x.n.some(Boolean));
+    const dlg = h('dialog', { class: 'merge-dlg', id: 'mergeDlg', 'aria-label': 'รวมงานจากทีม' },
+      h('header', {}, h('h2', {}, 'รวมงานจากทีม'), h('button', { class: 'linkbtn dr-x', title: 'ปิด (Esc)', onclick: () => dlg.close() }, '✕')),
+      h('div', { class: 'mg-body' },
+        h('p', { class: 'hint' }, 'รวมเฉพาะผลประเมิน, บันทึกผู้ตรวจ และ Finding โดยใช้ของที่แก้ล่าสุด — แท็บ 1–3 และการตั้งค่ารายงานของงานหลักไม่ถูกแตะ'),
+        problems.length ? h('div', { class: 'issues' }, h('strong', {}, 'ข้อควรทราบ'), h('ul', {}, problems.map(p => h('li', {}, p)))) : null,
+        sheetRows.length ? h('div', { class: 'tablewrap' }, h('table', { class: 'grid-table mg-sheets' },
+          h('thead', {}, h('tr', {}, h('th', {}, 'ประเมินแล้วในแต่ละไฟล์'), works.map(w => h('th', {}, w.name)))),
+          h('tbody', {}, sheetRows.map(x => h('tr', {}, h('td', {}, x.sh.short), x.n.map(n => h('td', { class: 'num' }, n ? `${n}/${x.total}` : '–'))))))) : null,
+        act.some(r => r.kind !== 'keep') ? null : h('p', { class: works.length ? 'ok-text' : 'warn-text' }, works.length ? '✓ ไม่มีรายการใหม่ — งานหลักเป็นปัจจุบันแล้ว' : 'ไม่มีไฟล์ที่รวมได้'),
+        sections),
+      h('footer', {}, errBox, countEl, h('button', { class: 'btn', onclick: () => dlg.close() }, 'ยกเลิก'), okBtn));
+    okBtn.addEventListener('click', () => { dlg.close(); applyMerge(rows); });
+    dlg.addEventListener('close', () => dlg.remove());
+    document.body.append(dlg);
+    refresh();
+    dlg.showModal();
   }
 
   function buildUpdates() {
@@ -1418,7 +1839,7 @@
       const { blob, skipped } = await XL.build(wb, buildUpdates());
       download(blob, `ITAudit2569_filled_${stamp()}.xlsx`);
       if (skipped.length) toast('ข้ามเซลล์ที่มีสูตร: ' + skipped.join(', '), 'error');
-      toast('Export xlsx แล้ว — เปิดด้วย Excel เพื่อให้ sheet สรุปผลคำนวณใหม่ (บันทึกโน้ต/สถานะ finding อยู่ใน JSON เท่านั้น)');
+      toast('Export xlsx แล้ว — ก่อนนำส่ง ให้เปิดด้วย Excel แล้วกด Save 1 ครั้ง เพื่อให้ sheet สรุปผลถูกคำนวณและบันทึกลงไฟล์ (โน้ต/สถานะ finding อยู่ใน JSON เท่านั้น)', 'warn', null, 12000);
     } catch (err) {
       console.error(err);
       toast('Export ไม่สำเร็จ: ' + err.message, 'error');
@@ -1430,22 +1851,25 @@
     document.querySelectorAll('#tabs button').forEach(b => b.addEventListener('click', () => go(b.dataset.tab)));
     $('#btnLoadJson').addEventListener('click', () => $('#jsonFile').click());
     $('#btnSaveJson').addEventListener('click', saveJson);
+    $('#btnMerge').addEventListener('click', () => $('#mergeFiles').click());
+    $('#mergeFiles').addEventListener('change', e => { const fs = [...e.target.files]; e.target.value = ''; if (fs.length) openMerge(fs); });
     $('#btnExport').addEventListener('click', exportXlsx);
     $('#jsonFile').addEventListener('change', e => { if (e.target.files[0]) loadJsonFile(e.target.files[0]); e.target.value = ''; });
     window.addEventListener('beforeunload', e => { if (dirty) { e.preventDefault(); e.returnValue = ''; } });
     window.addEventListener('hashchange', applyRoute);
-    document.addEventListener('keydown', e => { if (e.key === 'Escape' && drawer) tryCloseDrawer(); });
+    document.addEventListener('keydown', e => { if (e.key === 'Escape' && drawer && !$('#mergeDlg')) tryCloseDrawer(); });
     if ('scrollRestoration' in history) history.scrollRestoration = 'manual';
     const v = $('#appVersion'); if (v) v.textContent = 'v' + APP_VERSION;
     updateHeader();
     applyRoute();
   }
 
-  // เปิดให้ชุดทดสอบเรียกได้ (ไม่มีผลต่อการทำงานปกติ)
-  window.__app = {
+  // ตัวช่วยสำหรับชุดทดสอบ — เปิดเฉพาะเมื่อเรียกหน้าเว็บด้วย ?debug=1 (การใช้งานปกติไม่มี object นี้)
+  if (/[?&]debug=1(&|$)/.test(location.search)) window.__app = {
     get state() { return state; }, get tpl() { return tpl; }, validate, buildUpdates,
     score: () => Scoring.compute(tpl.controls, ctlValue, getVal(T.basic.sheet, 'C26')),
-    setVal, printReport, render: () => render(), navigate, get visited() { return [...visited]; }, get drawer() { return drawer; },
+    setVal, printReport, reportCtx, get undo() { return !!mergeUndo; }, printCleanup: () => { if (printCleanup) printCleanup(); },
+    render: () => render(), navigate, get visited() { return [...visited]; }, get drawer() { return drawer; },
   };
   document.addEventListener('DOMContentLoaded', init);
 })();

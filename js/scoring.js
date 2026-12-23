@@ -159,7 +159,16 @@ const Scoring = (() => {
     });
 
     const allBlank = items.filter(x => !x.c.fixed && !x.v).length;
-    return { rows: ROWS.map(s => byRow[s.row]), total: t, nist, nistBasis: rlaCol, rlaQuirk: rla === 'ต่ำ', rcFalse, blank: allBlank };
+    // --- ข้อมูลประกอบการแสดงผล (ไม่ใช่ส่วนของสูตร 6. Result) ---
+    // Advanced controls เข้าข่ายเฉพาะระดับ RLA ที่มีข้อ advanced ติดเครื่องหมาย x (ในแบบฟอร์มปี 2569 คือ RLA สูง)
+    const trueCol = { 'สูง': 'H', 'ปานกลาง': 'M', 'ต่ำ': 'L', 'ผู้ประกอบธุรกิจขนาดเล็ก': 'S' }[rla] || null;
+    const advApplies = !trueCol || controls.some(c => c.adv && c.appl[trueCol]);
+    const advBlank = items.filter(x => x.c.adv && !x.c.fixed && !x.v).length;
+    const blankScored = t.blank + (advApplies ? advBlank : 0);
+    return {
+      rows: ROWS.map(s => byRow[s.row]), total: t, nist, nistBasis: rlaCol, rlaQuirk: rla === 'ต่ำ', rcFalse, blank: allBlank,
+      advApplies, isSmall: trueCol === 'S', blankScored,
+    };
   }
 
   return { compute, ROWS, NIST };

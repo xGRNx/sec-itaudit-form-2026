@@ -244,7 +244,8 @@ details summary { cursor: pointer; color: var(--accent); font-size: 13px; }
   body:not(.print-mode) .subnav, body:not(.print-mode) .filterbar, body:not(.print-mode) button { display: none !important; }
   body.print-mode > *:not(#printArea) { display: none !important; }
   body.print-mode #printArea { display: block; }
-  .report .rep-conf { display: none; }   /* ตอนพิมพ์ใช้ป้ายในหัวกระดาษ (@page) แทน */
+  /* ป้าย "ข้อมูลลับ" ในเนื้อหาหน้าแรกคงไว้ตอนพิมพ์เสมอ: หัว/ท้ายกระดาษแบบ @page margin box มีเฉพาะ Chrome/Edge
+     เบราว์เซอร์อื่นจึงยังมีป้ายชั้นความลับอย่างน้อยที่หน้าแรก */
   .report { font-size: 9pt; }
   .break-before { break-before: page; }
 }
@@ -309,3 +310,47 @@ body.drawer-open main { margin-right: calc(min(46vw, 640px) + 8px); margin-left:
 .dr-body .private { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: center; margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--line); }
 .dr-body .private select, .dr-body .private input { width: auto; }
 body.drawer-open #toasts { right: auto; left: 16px; }
+
+/* v2.4 */
+.card.presubmit { border-left: 4px solid #d48a00; background: #fffaf0; }
+.card.presubmit p { margin: 4px 0; }
+.kpi.kpi-na .kpi-v { color: #5a636e; font-size: 13pt; }
+.rep-warn.strong { background: #fbe7e5; border-color: #efc2bd; color: #7a1c16; }
+
+/* ระบบที่ควรอยู่ในขอบเขต (แท็บ 3) */
+.type-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 6px 18px; margin: 10px 0; }
+.type-list label { display: flex; gap: 8px; align-items: flex-start; cursor: pointer; }
+.type-list input { margin-top: 5px; flex: none; }
+.rec-note { margin: 5px 0 0; padding: 4px 8px; border-left: 3px solid var(--accent); background: #eef5fa; font-size: 12px; line-height: 1.45; }
+.type-list .small { white-space: nowrap; }
+.rec-desc + .rec-desc { margin-top: 6px; }
+.miss-row { display: grid; grid-template-columns: minmax(200px, 1fr) minmax(200px, 1.2fr) auto; gap: 12px; align-items: center; padding: 8px 0; border-top: 1px solid var(--line); }
+@media (max-width: 860px) { .miss-row, .type-list { grid-template-columns: 1fr; } }
+
+/* รวมงานจากทีม */
+.merge-dlg { width: min(960px, 94vw); max-height: 90vh; padding: 0; border: 0; border-radius: 12px; box-shadow: 0 12px 40px rgba(0,0,0,.35); color: var(--ink); }
+.merge-dlg[open] { display: flex; flex-direction: column; }
+.merge-dlg::backdrop { background: rgba(19,50,74,.5); }
+.merge-dlg > header { display: flex; justify-content: space-between; align-items: center; padding: 12px 20px; border-bottom: 1px solid var(--line); }
+.merge-dlg h2 { margin: 0; font-size: 20px; }
+.merge-dlg > footer { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: flex-end; padding: 12px 20px; border-top: 1px solid var(--line); background: #f6f8fa; }
+.merge-dlg > footer p { flex-basis: 100%; margin: 0; }
+.merge-dlg > footer p:empty { display: none; }
+.mg-body { overflow-y: auto; padding: 14px 20px; }
+.mg-body td input[type=checkbox] { min-width: 0; width: auto; }
+.mg-sheets { width: auto; margin: 10px 0; }
+.mg-sec { border: 1px solid var(--line); border-left: 5px solid var(--accent); border-radius: 8px; padding: 8px 14px; }
+.mg-ask { border-left-color: #d48a00; } .mg-del { border-left-color: var(--gap); } .mg-keep { border-left-color: var(--na); } .mg-add { border-left-color: var(--ok); }
+.mg-find { padding: 8px 0; border-top: 1px solid var(--line); }
+.mg-find label { display: flex; gap: 10px; align-items: flex-start; }
+.mg-find input { margin-top: 6px; flex: none; }
+.mg-find ul { margin: 2px 0; padding-left: 18px; }
+.mg-find del { color: var(--muted); }
+@media print { .merge-dlg { display: none !important; } }
+
+/* สรุปประจำวัน */
+.daily-bar { display: flex; flex-wrap: wrap; gap: 10px 20px; align-items: center; }
+.daily-bar[hidden] { display: none; }
+.daily-bar input[type=date] { width: auto; }
+.kpis.three { grid-template-columns: repeat(3, 1fr); }
+.offscreen { position: fixed; left: -9999px; top: 0; }

@@ -3,6 +3,7 @@
  *   summary  = 1-page Summary (A4 แนวตั้ง)
  *   detail   = Detailed Summary (A4 แนวนอน)
  *   findings = Finding คงค้าง (A4 แนวนอน)
+ *   daily    = สรุปประจำวัน (A4 แนวตั้ง) — ใช้เวลาที่แก้ใน JSON ไม่ใช้คะแนน
  * ตัวเลขทั้งหมดมาจาก Scoring.compute() ซึ่งใช้ logic เดียวกับ sheet "6. Result"
  */
 'use strict';
@@ -12,6 +13,7 @@ const Reports = (() => {
     summary: { title: '1-page Summary', orientation: 'portrait', file: 'Summary' },
     detail: { title: 'Detailed Summary', orientation: 'landscape', file: 'Detailed' },
     findings: { title: 'Finding คงค้าง', orientation: 'landscape', file: 'OpenFindings' },
+    daily: { title: 'สรุปประจำวัน', orientation: 'portrait', file: 'Daily' },
   };
   const DAY = 86400000;
 
@@ -41,8 +43,8 @@ const Reports = (() => {
    */
   function build(kind, ctx) {
     const meta = KINDS[kind];
-    const el = { summary: summary, detail: detail, findings: openFindings }[kind](ctx);
-    const stamp = ctx.settings.asOf.replace(/-/g, '');
+    const el = { summary: summary, detail: detail, findings: openFindings, daily: daily }[kind](ctx);
+    const stamp = (kind === 'daily' ? ctx.daily.day : ctx.settings.asOf).replace(/-/g, '');
     return { el, title: meta.title, orientation: meta.orientation, fileTitle: `ITAudit2569_${meta.file}_${stamp}` };
   }
 
@@ -62,11 +64,18 @@ const Reports = (() => {
         h('tr', {}, h('th', {}, 'เสนอผลต่อ'), h('td', {}, board), h('th', {}, 'ข้อมูล ณ วันที่'), h('td', {}, dmy(ctx.settings.asOf))))));
   }
   function blankWarning(ctx) {
-    const n = ctx.score.blank;
+    const n = ctx.score.blankScored;
     if (!n) return null;
     return ctx.h('div', { class: 'rep-warn' },
       `⚠ คะแนนยังไม่สมบูรณ์ — มี ${n} ข้อที่ยังไม่ได้ประเมิน ซึ่งสูตรของแบบฟอร์มนับเป็น 0 คะแนน (ตัวเลขด้านล่างจะเพิ่มขึ้นเมื่อประเมินครบ)`);
   }
+  /** ผู้ประกอบธุรกิจขนาดเล็ก: แบบฟอร์มสรุปผลใน sheet 6.1 (Cyber Hygiene) ซึ่งรายงานนี้ไม่ได้คำนวณ */
+  function smallWarning(ctx) {
+    if (!ctx.score.isSmall) return null;
+    return ctx.h('div', { class: 'rep-warn strong' },
+      '⚠ RLA = ผู้ประกอบธุรกิจขนาดเล็ก: แบบฟอร์มสรุปผลของกลุ่มนี้ใน sheet "6.1 Result (Cyber Hygiene)" (เฉพาะ control ที่ติดเครื่องหมาย S) — คะแนนในรายงานนี้คำนวณตาม sheet "6. Result" (Basic controls ทั้งหมด) จึงไม่ใช่ผลของกลุ่มนี้ ให้ใช้ตัวเลขจาก sheet 6.1 ในไฟล์ Excel ที่ Export');
+  }
+  const ADV_NA_NOTE = 'Advanced controls ใช้กับผู้ประกอบธุรกิจที่ RLA สูงเท่านั้น';
   function findingStats(ctx) {
     const c = { H: 0, M: 0, L: 0, total: 0, open: 0, closed: 0, overdue: 0 };
     for (const f of ctx.state.findings) {
@@ -121,21 +130,25 @@ const Reports = (() => {
     const advTotal = t.adv.N;
     return h('section', { class: 'report portrait' },
       header(ctx, 'สรุปผลการตรวจสอบด้าน IT — 1-page Summary'),
+      smallWarning(ctx),
       blankWarning(ctx),
       h('div', { class: 'kpis' },
         kpi('ความคืบหน้าการประเมิน (Basic)', `${assessed}/${t.D}`, `${t.D ? Math.round(assessed / t.D * 100) : 0}% ของ Basic controls`),
         kpi('คะแนนการปฏิบัติตามเกณฑ์', `${num(t.K)} / 3`, 'Basic controls'),
         kpi('คะแนนรวม (รวมคะแนนพิเศษ M4/M5)', `${num(t.M)} / 5`, ''),
-        kpi('Advanced controls compliance', pct(t.adv.S), advTotal ? `${ragText(t.rag)} · ${t.adv.R}/${t.adv.N - t.adv.O} ข้อ` : 'ไม่มีข้อ advanced', 'rag-' + t.rag),
+        score.advApplies
+          ? kpi('Advanced controls compliance', pct(t.adv.S), advTotal ? `${ragText(t.rag)} · ${t.adv.R}/${t.adv.N - t.adv.O} ข้อ` : 'ไม่มีข้อ advanced', 'rag-' + t.rag)
+          : kpi('Advanced controls compliance', 'ไม่เข้าข่าย', 'เฉพาะ RLA สูง', 'kpi-na'),
         kpi('Finding', String(fs.total), `H ${fs.H} · M ${fs.M} · L ${fs.L} · Open ${fs.open}`)),
       h('h2', {}, 'ผลราย Domain (Basic controls)'),
       h('table', { class: 'rep-table' },
         h('thead', {}, h('tr', {}, ['Domain', 'Controls', 'ประเมินแล้ว', 'N/A', 'No/M1', 'Partial/M2', 'Yes/M3', 'M4', 'M5', 'คะแนน (3)', 'รวม (5)', 'Advanced %'].map(x => h('th', {}, x)))),
         h('tbody', {}, domRows.map(r => {
           const l = label(ctx, r.row);
-          return h('tr', {}, h('td', {}, `D${l.key || r.key} ${l.en}`), h('td', { class: 'n' }, r.D), h('td', { class: 'n' }, r.D - r.blank), h('td', { class: 'n' }, r.E), h('td', { class: 'n' }, r.F), h('td', { class: 'n' }, r.G), h('td', { class: 'n' }, r.H), h('td', { class: 'n' }, r.I), h('td', { class: 'n' }, r.J), h('td', { class: 'n b' }, num(r.K)), h('td', { class: 'n b' }, num(r.M)), h('td', { class: 'n' }, r.adv ? pct(r.adv.S) : '–'));
+          return h('tr', {}, h('td', {}, `D${l.key || r.key} ${l.en}`), h('td', { class: 'n' }, r.D), h('td', { class: 'n' }, r.D - r.blank), h('td', { class: 'n' }, r.E), h('td', { class: 'n' }, r.F), h('td', { class: 'n' }, r.G), h('td', { class: 'n' }, r.H), h('td', { class: 'n' }, r.I), h('td', { class: 'n' }, r.J), h('td', { class: 'n b' }, num(r.K)), h('td', { class: 'n b' }, num(r.M)), h('td', { class: 'n' }, r.adv && score.advApplies ? pct(r.adv.S) : '–'));
         })),
-        h('tfoot', {}, h('tr', {}, h('td', {}, 'รวม'), h('td', { class: 'n' }, t.D), h('td', { class: 'n' }, assessed), h('td', { class: 'n' }, t.E), h('td', { class: 'n' }, t.F), h('td', { class: 'n' }, t.G), h('td', { class: 'n' }, t.H), h('td', { class: 'n' }, t.I), h('td', { class: 'n' }, t.J), h('td', { class: 'n b' }, num(t.K)), h('td', { class: 'n b' }, num(t.M)), h('td', { class: 'n' }, pct(t.adv.S))))),
+        h('tfoot', {}, h('tr', {}, h('td', {}, 'รวม'), h('td', { class: 'n' }, t.D), h('td', { class: 'n' }, assessed), h('td', { class: 'n' }, t.E), h('td', { class: 'n' }, t.F), h('td', { class: 'n' }, t.G), h('td', { class: 'n' }, t.H), h('td', { class: 'n' }, t.I), h('td', { class: 'n' }, t.J), h('td', { class: 'n b' }, num(t.K)), h('td', { class: 'n b' }, num(t.M)), h('td', { class: 'n' }, score.advApplies ? pct(t.adv.S) : '–')))),
+      score.advApplies ? null : h('p', { class: 'rep-note' }, ADV_NA_NOTE + ' — คอลัมน์ Advanced % จึงไม่แสดงผลสำหรับ RLA นี้'),
       h('div', { class: 'two-col' },
         h('div', {},
           h('h2', {}, 'NIST CSF 2.0 (ตามระดับ RLA)'),
@@ -194,7 +207,7 @@ const Reports = (() => {
       h('tbody', {}, rowsEl, h('tr', { class: 'total' }, h('td', {}, ''), h('td', {}, 'Total'),
         h('td', { class: 'n' }, t.D), h('td', { class: 'n' }, t.E), h('td', { class: 'n' }, t.F), h('td', { class: 'n' }, t.G), h('td', { class: 'n' }, t.H), h('td', { class: 'n' }, t.I), h('td', { class: 'n' }, t.J), h('td', { class: 'n' }, t.blank),
         h('td', { class: 'n b' }, num(t.K)), h('td', { class: 'n' }, '–'), h('td', { class: 'n b' }, num(t.M)),
-        h('td', { class: 'n sep' }, t.adv.N), h('td', { class: 'n' }, t.adv.O), h('td', { class: 'n' }, t.adv.P), h('td', { class: 'n' }, t.adv.Q), h('td', { class: 'n' }, t.adv.R), h('td', { class: 'n b rag-' + t.rag }, pct(t.adv.S)))));
+        h('td', { class: 'n sep' }, t.adv.N), h('td', { class: 'n' }, t.adv.O), h('td', { class: 'n' }, t.adv.P), h('td', { class: 'n' }, t.adv.Q), h('td', { class: 'n' }, t.adv.R), h('td', { class: 'n b' + (score.advApplies ? ' rag-' + t.rag : '') }, pct(t.adv.S)))));
 
     // gap list ราย sub-domain
     const groups = new Map();
@@ -240,10 +253,13 @@ const Reports = (() => {
 
     return h('section', { class: 'report landscape' },
       header(ctx, 'สรุปผลการตรวจสอบด้าน IT — Detailed Summary'),
+      smallWarning(ctx),
       blankWarning(ctx),
       h('h2', {}, 'ผลราย Domain / Sub-domain (ตาม sheet "6. Result")'),
       table,
-      h('p', { class: 'rep-note' }, `เกณฑ์ Advanced compliance: ต่ำกว่า 50% / 50–79% / 80% ขึ้นไป · ผลรวมปัจจุบัน: ${pct(t.adv.S)} (${ragText(t.rag)})`),
+      score.advApplies
+        ? h('p', { class: 'rep-note' }, `เกณฑ์ Advanced compliance: ต่ำกว่า 50% / 50–79% / 80% ขึ้นไป · ผลรวมปัจจุบัน: ${pct(t.adv.S)} (${ragText(t.rag)})`)
+        : h('p', { class: 'rep-note' }, ADV_NA_NOTE + ' — ตัวเลขฝั่ง Advanced ในตารางแสดงตามสูตรของ sheet "6. Result" และไม่ใช้ประเมินผลสำหรับ RLA นี้'),
       h('h2', { class: 'break-before' }, 'รายการที่ไม่เป็นไปตามเกณฑ์ (No / Partial / M1 / M2) และข้อที่ยังไม่ประเมิน'),
       gapSections.length ? gapSections : h('p', { class: 'rep-note' }, 'ไม่มีข้อที่ไม่เป็นไปตามเกณฑ์'),
       notesAppendix);
@@ -280,5 +296,87 @@ const Reports = (() => {
         : h('p', { class: 'rep-note' }, 'ไม่มี Finding ที่ยังเปิดอยู่'));
   }
 
-  return { build, KINDS, aging };
+  // ---------- ④ สรุปประจำวัน ----------
+  /** นับจากวันที่ประเมินครั้งแรก — กลับมาแก้ข้อเดิมวันหลังไม่นับซ้ำ · รายการที่ไม่มีเวลา (JSON รุ่นเก่า) นับในยอดสะสมอย่างเดียว */
+  function dailyStats(ctx) {
+    const { day, log, applies } = ctx.daily;
+    const dayOf = e => e && e.first && e.first !== Merge.LONG_AGO ? Merge.localDay(e.first) : '';
+    // ชื่อหัวข้อย่อยจาก sheet 6. Result (หัว sheet D2.x ในแบบฟอร์มใช้ชื่อหมวดเดียวกันหมด)
+    const topicName = {};
+    for (const l of Object.values(ctx.tpl.resultLabels)) if (l.key) topicName['D' + l.key] = l.th || l.en;
+    const sheets = ctx.tpl.ctlSheets.map(sh => {
+      const s = { name: sh.short, title: topicName[sh.short] || sh.title, today: 0, done: 0, total: 0 };
+      for (const c of sh.controls) {
+        if (c.fixed || !applies(c)) continue;
+        s.total++;
+        if (!ctx.ctlValue(c)) continue;
+        const d = dayOf(log.c[c.id]);
+        if (d > day) continue;
+        s.done++;
+        if (d === day) s.today++;
+      }
+      s.left = s.total - s.done;
+      return s;
+    });
+    const sum = k => sheets.reduce((n, s) => n + s[k], 0);
+    const cnt = () => ({ total: 0, H: 0, M: 0, L: 0 });
+    const f = { today: cnt(), all: cnt(), draft: 0, list: [] };
+    ctx.state.findings.forEach(x => {
+      if (!Merge.reportable(x)) { f.draft++; return; }
+      const d = dayOf(log.f[x.uid]);
+      if (d > day) return;
+      const add = c => { c.total++; if (c[x.F] !== undefined) c[x.F]++; };
+      add(f.all);
+      if (d === day) { add(f.today); f.list.push(x); }
+    });
+    f.list.sort((a, b) => (ratingOrder[a.F] ?? 9) - (ratingOrder[b.F] ?? 9));
+    const topics = sheets.filter(s => s.total);
+    return { day, sheets, today: sum('today'), done: sum('done'), total: sum('total'), left: sum('left'), f,
+      topics: topics.length, topicsDone: topics.filter(s => !s.left).length };
+  }
+  const hml = c => `H ${c.H} · M ${c.M} · L ${c.L}`;
+  function daily(ctx) {
+    const { h, T, getVal } = ctx, s = dailyStats(ctx), g = r => getVal(T.basic.sheet, r);
+    const kpi = (lbl, val, sub) => h('div', { class: 'kpi' }, h('div', { class: 'kpi-l' }, lbl), h('div', { class: 'kpi-v' }, val), h('div', { class: 'kpi-s' }, sub));
+    const n = x => h('td', { class: 'n' }, x || '–');
+    return h('section', { class: 'report portrait' },
+      h('header', { class: 'rep-head' },
+        h('div', { class: 'rep-conf' }, 'ข้อมูลลับ — ใช้ภายในเท่านั้น'),
+        h('h1', {}, `สรุปการตรวจสอบประจำวัน ${dmy(s.day)}`),
+        h('p', { class: 'rep-sub' }, 'การตรวจสอบด้านเทคโนโลยีสารสนเทศ (ก.ล.ต.) รอบปี 2569'),
+        h('table', { class: 'rep-meta' }, h('tbody', {}, h('tr', {},
+          h('th', {}, 'บริษัท'), h('td', {}, g('C5') || '–'), h('th', {}, 'ระดับ RLA'), h('td', {}, g('C26') || '– (นับทุกข้อ)'))))),
+      h('div', { class: 'rep-warn' }, 'ข้อมูลเบื้องต้น ยังไม่ใช่ผลสรุปการตรวจสอบ'),
+      h('div', { class: 'kpis three' },
+        kpi('ตรวจวันนี้', `${s.today} ข้อ`, `สะสม ${s.done}/${s.total} ข้อ`),
+        kpi('เหลือ', `${s.left} ข้อ`, `หัวข้อที่ตรวจครบแล้ว ${s.topicsDone}/${s.topics}`),
+        kpi('Finding ใหม่วันนี้', `${s.f.today.total} ข้อ`, hml(s.f.today)),
+      ),
+      h('p', {}, h('strong', {}, `Finding สะสม ${s.f.all.total} ข้อ`), ` (${hml(s.f.all)})`, s.f.draft ? ` · ร่างที่ยังไม่นับ ${s.f.draft} ข้อ` : ''),
+      h('h2', {}, 'ความคืบหน้ารายหัวข้อ'),
+      h('table', { class: 'rep-table' },
+        h('thead', {}, h('tr', {}, ['หัวข้อ', 'วันนี้', 'สะสม', 'เหลือ', 'ทั้งหมด'].map(x => h('th', {}, x)))),
+        h('tbody', {}, s.sheets.filter(x => x.total).map(x => h('tr', {}, h('td', {}, `${x.name} ${x.title}`), n(x.today), n(x.done), n(x.left), n(x.total)))),
+        h('tfoot', {}, h('tr', {}, h('td', {}, 'รวม'), n(s.today), n(s.done), n(s.left), n(s.total)))),
+      h('h2', {}, `Finding ใหม่วันนี้ (${s.f.today.total})`),
+      !s.f.list.length ? h('p', { class: 'rep-note' }, 'ไม่มี Finding ใหม่')
+        : !ctx.daily.detail ? h('p', { class: 'rep-note' }, 'ไม่แสดงรายละเอียดในรายงานนี้')
+          : h('table', { class: 'rep-table' },
+            h('thead', {}, h('tr', {}, ['Control', 'ระดับ', 'ข้อตรวจพบ'].map(x => h('th', {}, x)))),
+            h('tbody', {}, s.f.list.map(f => h('tr', {}, h('td', { class: 'nowrap' }, ctx.parseIds(f.C).map(nb).join(',\n')), h('td', { class: 'n rating-' + f.F }, f.F), h('td', { class: 'pre' }, f.E))))),
+      h('p', { class: 'rep-note' }, 'นับข้อที่เข้าข่ายตามระดับ RLA · "วันนี้" นับจากวันที่ประเมินครั้งแรก · Finding ที่ยังไม่มี control ID, ข้อตรวจพบ หรือระดับ ถือเป็นร่างและไม่นับ'));
+  }
+  function dailyText(ctx) {
+    const s = dailyStats(ctx);
+    return [
+      `สรุปการตรวจสอบ IT Audit ประจำวันที่ ${dmy(s.day)} (ข้อมูลเบื้องต้น)`,
+      `- ตรวจวันนี้ ${s.today} ข้อ สะสม ${s.done}/${s.total} ข้อ เหลือ ${s.left} ข้อ`,
+      `- หัวข้อที่ตรวจครบแล้ว ${s.topicsDone}/${s.topics} หัวข้อ`,
+      `- Finding ใหม่วันนี้ ${s.f.today.total} ข้อ (${hml(s.f.today)})`,
+      `- Finding สะสม ${s.f.all.total} ข้อ (${hml(s.f.all)})`,
+      ...(ctx.daily.detail && s.f.list.length ? ['', 'Finding ใหม่วันนี้', ...s.f.list.map((f, i) => `${i + 1}. [${f.F}] ${ctx.parseIds(f.C).join(', ')} — ${trunc(f.E, 200)}`)] : []),
+    ].join('\n');
+  }
+
+  return { build, KINDS, aging, dailyStats, dailyText };
 })();
