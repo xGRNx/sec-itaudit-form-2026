@@ -11,7 +11,7 @@
 (() => {
   const T = TEMPLATE;
   const SCHEMA_VERSION = 1;
-  const APP_VERSION = '2.4.0';
+  const APP_VERSION = '2.4.1';
 
   // ---------------- state ----------------
   let wb = null;          // workbook ต้นฉบับ (อยู่ในหน่วยความจำ)
@@ -660,7 +660,7 @@
         'ไฟล์ JSON เก็บทั้งค่าที่กรอกและบันทึกส่วนตัว (working note, evidence ref, สถานะ finding) — ถ้ายังไม่ได้เลือกแบบฟอร์ม แอปจะใช้แบบฟอร์มที่ฝังไว้เป็นฐานให้อัตโนมัติ · ถ้าเลือกไฟล์ทาง ② ไว้แล้ว JSON จะถูกโหลดทับบนไฟล์นั้น',
         h('button', { class: 'btn', onclick: () => $('#jsonFile').click() }, 'เลือกไฟล์ JSON…')),
       option('④', 'รวมงานจากทีม (JSON)',
-        'แบ่งกันตรวจหลายคน: แต่ละคนเริ่มจากแบบฟอร์มเปล่า ทำเฉพาะ Controls และ Finding ส่วนของตัวเอง แล้วส่ง JSON ให้ audit lead — lead เปิดงานหลักก่อน แล้วเลือกไฟล์ของทุกคนที่นี่ ทำซ้ำได้ทุกวัน แอปใช้ของที่แก้ล่าสุดและแสดงสรุปก่อนยืนยัน · ควรรวมให้ครบก่อนดำเนินการต่อ',
+        'แบ่งกันตรวจหลายคน: แต่ละคนเริ่มจากแบบฟอร์มเปล่า ทำเฉพาะ Controls และ Finding ส่วนของตัวเอง แล้วส่ง JSON ให้ audit lead — lead เลือกไฟล์ของทุกคนที่นี่ (เปิดงานหลักไว้ก่อน หรือเลือกไฟล์งานหลักรวมมาด้วยก็ได้) ทำซ้ำได้ทุกวัน แอปใช้ของที่แก้ล่าสุดและแสดงสรุปก่อนยืนยัน · ควรรวมให้ครบก่อนดำเนินการต่อ',
         h('div', {}, h('button', { class: 'btn', onclick: () => $('#mergeFiles').click() }, 'เลือกไฟล์ JSON ของทีม…'),
           mergeUndo ? [' ', h('button', { class: 'btn danger', onclick: undoMerge }, 'ย้อนการรวมครั้งล่าสุด')] : null)),
       h('div', { class: 'card privacy' },
@@ -1689,10 +1689,39 @@
       toast('รวมงานไม่สำเร็จ: ' + err.message, 'error');
     }
   }
-  function applyMerge(rows) {
+  // ข้อมูลแท็บ 1–3 (และการตั้งค่ารายงาน) ใช้ทั้งชุดจากที่เดียว ไม่ผสมทีละช่อง
+  const leadSheets = () => [T.basic.sheet, T.systems.sheet, T.scope.sheet];
+  /** กรอกแท็บ 1–3 ไว้แค่ไหน — ไม่นับ RLA (C26) เพราะแบบฟอร์มเปล่าตั้งค่ามาให้แล้ว */
+  function leadInfo(st) {
+    let filled = st.scope.types.length + Object.keys(st.scope.reasons).length;
+    for (const s of leadSheets()) filled += Object.keys(st.cells[s] || {}).filter(ref => !(s === T.basic.sheet && ref === 'C26')).length;
+    const basic = st.cells[T.basic.sheet] || {}, rla = basic.C26 || '';
+    const sorted = o => Object.entries(o || {}).sort((a, b) => a[0] < b[0] ? -1 : 1);
+    return { filled, rla, score: filled * 10 + (rla && rla !== T.rlaDefault ? 1 : 0), company: basic.C5 || '',
+      key: JSON.stringify([leadSheets().map(s => sorted(st.cells[s])), [...st.scope.types].sort(), sorted(st.scope.reasons)]) };
+  }
+  /** ตัวเลือก "แท็บ 1–3 ใช้จาก" — งานหลักมาก่อนถ้ากรอกไว้แล้ว ไม่เช่นนั้นเลือกไฟล์ที่กรอกมากที่สุด */
+  function leadChoices(works) {
+    const main = { name: 'งานหลักที่เปิดอยู่', state: null, info: leadInfo(state) };
+    const list = [main];
+    for (const w of works) {
+      const info = leadInfo(w.state);
+      if (info.score && !list.some(x => x.info.key === info.key)) list.push({ name: w.name, state: w.state, info });
+    }
+    let pick = main;
+    if (!main.info.filled) for (const x of list) if (x.info.score > pick.info.score) pick = x;
+    return { list, main, pick };
+  }
+  function takeLead(target, from) {
+    const src = Merge.clone(from);
+    for (const s of leadSheets()) { if (src.cells[s]) target.cells[s] = src.cells[s]; else delete target.cells[s]; }
+    target.scope = src.scope; target.report = src.report;
+  }
+  function applyMerge(rows, leadFrom) {
     const before = Merge.clone(state);
     const res = Merge.apply({ state, log: state.log }, rows, tpl, new Date().toISOString());
     res.state.log = res.log;
+    if (leadFrom) takeLead(res.state, leadFrom);
     adoptState(res.state);
     mergeUndo = before;
     seedVisited();
@@ -1715,6 +1744,24 @@
     const old = $('#mergeDlg'); if (old) old.remove();
     const when = at => at && at > '2000' ? ` · ${fmtDT(at)}` : '';
     const errBox = h('p', { class: 'warn-text', role: 'alert' });
+    const lead = leadChoices(works);
+    const leadBox = h('div', { class: 'mg-lead' }), leadWarn = h('div'), sheetBox = h('div'), nothing = h('div');
+    if (lead.list.length > 1) {
+      const sel = selectEl(lead.list.map((_, i) => String(i)), String(lead.list.indexOf(lead.pick)), v => { lead.pick = lead.list[+v]; refresh(); }, null);
+      sel.id = 'mergeLead';
+      sel.querySelectorAll('option').forEach(o => { const x = lead.list[+o.value]; o.textContent = `${x.name} — ${x.info.filled ? `กรอก ${x.info.filled} รายการ` : 'ยังไม่ได้กรอก'}${x.info.company ? ' · ' + trunc(x.info.company, 40) : ''} · RLA ${x.info.rla || '–'}`; });
+      leadBox.append(h('label', {}, h('strong', {}, 'แท็บ 1–3 ใช้จาก '), sel),
+        h('p', { class: 'hint' }, 'ข้อมูลทั่วไป, RLA, ระบบ IT, ขอบเขต และการตั้งค่ารายงาน ใช้ทั้งชุดจากที่เดียว ไม่ผสมกัน'), leadWarn);
+    }
+    function paintLead() {
+      const files = lead.list.filter(x => x.state && x.info.filled), msgs = [];
+      if (lead.pick === lead.main && files.length) msgs.push(`${files.map(x => x.name).join(', ')} มีข้อมูลแท็บ 1–3 ที่ต่างจากงานหลัก และจะไม่ถูกนำเข้า`);
+      if (lead.pick !== lead.main && lead.main.info.filled) msgs.push('ข้อมูลแท็บ 1–3 ของงานหลักจะถูกแทนที่ทั้งชุด');
+      if (lead.pick !== lead.main && files.length > 1) msgs.push('มีมากกว่า 1 ไฟล์ที่กรอกแท็บ 1–3 — ตรวจว่าเลือกไฟล์ของ audit lead');
+      if (files.concat(lead.main).some(x => x.info.filled > lead.pick.info.filled)) msgs.push('ชุดที่เลือกกรอกน้อยกว่าอีกชุดหนึ่ง');
+      leadWarn.replaceChildren(...msgs.map(m => h('p', { class: 'warn-text small' }, '⚠ ' + m)));
+    }
+    const idle = () => !act.some(r => r.kind !== 'keep') && lead.pick === lead.main;
     const countEl = h('span', { class: 'muted' });
     const okBtn = h('button', { class: 'btn primary' }, 'ยืนยันการรวม');
 
@@ -1735,8 +1782,10 @@
       const over = fin.size > T.findings.rows.length;
       errBox.textContent = over ? `รวมแล้วมี Finding ${fin.size} ข้อ เกินที่แบบฟอร์มรองรับ (${T.findings.rows.length}) — ติ๊กบางข้อออกก่อน` : '';
       const n = act.filter(r => r.on).length;
-      countEl.textContent = `นำเข้า ${n} รายการ`;
-      okBtn.disabled = over || !act.some(r => r.on || r.kind !== 'keep');
+      countEl.textContent = `นำเข้า ${n} รายการ${lead.pick !== lead.main ? ' + แท็บ 1–3' : ''}`;
+      okBtn.disabled = over || (idle() && !act.some(r => r.on));
+      paintLead(); paintSheets();
+      nothing.replaceChildren(...(idle() ? [h('p', { class: works.length ? 'ok-text' : 'warn-text' }, works.length ? '✓ ไม่มีรายการใหม่ — งานหลักเป็นปัจจุบันแล้ว' : 'ไม่มีไฟล์ที่รวมได้')] : []));
     }
     const tick = r => h('input', { type: 'checkbox', checked: r.on, 'aria-label': 'นำเข้า ' + r.key, onchange: e => { r.on = e.target.checked; refresh(); } });
     const show = (r, v) => v ? (r.type === 'n' ? trunc(v, 160) : v) : '(ว่าง)';
@@ -1779,24 +1828,26 @@
         fd.map(findingRow),
         sc.length ? (k === 'add' && sc.length > 12 ? h('details', {}, h('summary', {}, `ดูผลประเมินและบันทึกทีละข้อ (${sc.length})`), scalarTable(sc)) : scalarTable(sc)) : null);
     });
-    // สรุปราย sheet: แต่ละไฟล์ประเมินมาแล้วกี่ข้อ (นับเฉพาะข้อที่เข้าข่ายตาม RLA ของงานหลัก)
-    const col = companyCol();
-    const sheetRows = tpl.ctlSheets.map(sh => {
-      const list = sh.controls.filter(c => !c.fixed && isApplicable(c, col));
-      return { sh, total: list.length, n: works.map(w => list.filter(c => (w.state.cells[c.sheet] || {})[c.cell]).length) };
-    }).filter(x => x.n.some(Boolean));
+    // สรุปราย sheet: แต่ละไฟล์ประเมินมาแล้วกี่ข้อ (นับเฉพาะข้อที่เข้าข่ายตาม RLA ของชุดแท็บ 1–3 ที่เลือก)
+    function paintSheets() {
+      const col = T.rlaToCol[lead.pick.info.rla] || null;
+      const sheetRows = tpl.ctlSheets.map(sh => {
+        const list = sh.controls.filter(c => !c.fixed && isApplicable(c, col));
+        return { sh, total: list.length, n: works.map(w => list.filter(c => (w.state.cells[c.sheet] || {})[c.cell]).length) };
+      }).filter(x => x.n.some(Boolean));
+      sheetBox.replaceChildren(...(sheetRows.length ? [h('div', { class: 'tablewrap' }, h('table', { class: 'grid-table mg-sheets' },
+        h('thead', {}, h('tr', {}, h('th', {}, 'ประเมินแล้วในแต่ละไฟล์'), works.map(w => h('th', {}, w.name)))),
+        h('tbody', {}, sheetRows.map(x => h('tr', {}, h('td', {}, x.sh.short), x.n.map(n => h('td', { class: 'num' }, n ? `${n}/${x.total}` : '–')))))))] : []));
+    }
     const dlg = h('dialog', { class: 'merge-dlg', id: 'mergeDlg', 'aria-label': 'รวมงานจากทีม' },
       h('header', {}, h('h2', {}, 'รวมงานจากทีม'), h('button', { class: 'linkbtn dr-x', title: 'ปิด (Esc)', onclick: () => dlg.close() }, '✕')),
       h('div', { class: 'mg-body' },
-        h('p', { class: 'hint' }, 'รวมเฉพาะผลประเมิน, บันทึกผู้ตรวจ และ Finding โดยใช้ของที่แก้ล่าสุด — แท็บ 1–3 และการตั้งค่ารายงานของงานหลักไม่ถูกแตะ'),
+        h('p', { class: 'hint' }, 'ผลประเมิน, บันทึกผู้ตรวจ และ Finding ใช้ของที่แก้ล่าสุดทีละรายการ'),
         problems.length ? h('div', { class: 'issues' }, h('strong', {}, 'ข้อควรทราบ'), h('ul', {}, problems.map(p => h('li', {}, p)))) : null,
-        sheetRows.length ? h('div', { class: 'tablewrap' }, h('table', { class: 'grid-table mg-sheets' },
-          h('thead', {}, h('tr', {}, h('th', {}, 'ประเมินแล้วในแต่ละไฟล์'), works.map(w => h('th', {}, w.name)))),
-          h('tbody', {}, sheetRows.map(x => h('tr', {}, h('td', {}, x.sh.short), x.n.map(n => h('td', { class: 'num' }, n ? `${n}/${x.total}` : '–'))))))) : null,
-        act.some(r => r.kind !== 'keep') ? null : h('p', { class: works.length ? 'ok-text' : 'warn-text' }, works.length ? '✓ ไม่มีรายการใหม่ — งานหลักเป็นปัจจุบันแล้ว' : 'ไม่มีไฟล์ที่รวมได้'),
+        leadBox, sheetBox, nothing,
         sections),
       h('footer', {}, errBox, countEl, h('button', { class: 'btn', onclick: () => dlg.close() }, 'ยกเลิก'), okBtn));
-    okBtn.addEventListener('click', () => { dlg.close(); applyMerge(rows); });
+    okBtn.addEventListener('click', () => { dlg.close(); applyMerge(rows, lead.pick.state); });
     dlg.addEventListener('close', () => dlg.remove());
     document.body.append(dlg);
     refresh();

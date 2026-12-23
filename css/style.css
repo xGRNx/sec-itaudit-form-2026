@@ -338,6 +338,10 @@ body.drawer-open #toasts { right: auto; left: 16px; }
 .merge-dlg > footer p:empty { display: none; }
 .mg-body { overflow-y: auto; padding: 14px 20px; }
 .mg-body td input[type=checkbox] { min-width: 0; width: auto; }
+.mg-lead:not(:empty) { border: 1px solid var(--line); border-left: 5px solid var(--accent); border-radius: 8px; padding: 10px 14px; margin: 10px 0; }
+.mg-lead label { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.mg-lead select { flex: 1; min-width: 260px; }
+.mg-lead p { margin: 4px 0 0; }
 .mg-sheets { width: auto; margin: 10px 0; }
 .mg-sec { border: 1px solid var(--line); border-left: 5px solid var(--accent); border-radius: 8px; padding: 8px 14px; }
 .mg-ask { border-left-color: #d48a00; } .mg-del { border-left-color: var(--gap); } .mg-keep { border-left-color: var(--na); } .mg-add { border-left-color: var(--ok); }
