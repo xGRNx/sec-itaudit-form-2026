@@ -11,7 +11,7 @@
 (() => {
   const T = TEMPLATE;
   const SCHEMA_VERSION = 1;
-  const APP_VERSION = '2.5.0-beta.1';
+  const APP_VERSION = '2.5.0-beta.2';
 
   // ---------------- state ----------------
   let wb = null;          // workbook ต้นฉบับ (อยู่ในหน่วยความจำ)
@@ -682,7 +682,7 @@
     if (!p) return h('div', {}, inp, pick);
     return h('div', {}, inp,
       h('div', { class: 'prior-sum' },
-        h('strong', {}, `เปิดอยู่: รอบปี ${p.year}`), ` — ${p.file}`,
+        priorTag(), h('strong', {}, 'เปิดอยู่'), ` — ${p.file}`,
         h('div', { class: 'muted small' }, `ผลประเมิน ${Object.keys(p.results).length} ข้อ · Finding ${p.findings.length} ข้อ${p.company ? ' · ' + p.company : ''}`),
         p.skipped.length ? h('div', { class: 'warn-text small' }, `⚠ ไม่ได้เทียบ ${p.skipped.length} ข้อที่ข้อความหรือประเภทการวัดผลไม่ตรงกับแบบฟอร์มปีนี้`) : null),
       pick, ' ', h('button', { class: 'btn danger', onclick: removePrior }, 'เอาข้อมูลปีก่อนออก'));
@@ -722,6 +722,8 @@
     toast('เอาข้อมูลปีก่อนออกแล้ว — ไฟล์ JSON ที่เคยบันทึกไว้ยังมีข้อมูลเดิมอยู่');
   }
   const CHANGE = { better: ['▲ ดีขึ้น', 'chg-better'], worse: ['▼ แย่ลง', 'chg-worse'], same: ['เท่าเดิม', ''], na: ['เปลี่ยนเข้า/ออกจาก N/A', ''] };
+  /** ป้ายกำกับข้อมูลปีก่อน — มีข้อความเสมอ ไม่ใช้สีอย่างเดียว */
+  const priorTag = () => h('span', { class: 'prior-tag' }, `ปีก่อน ${state.prior.year}`);
   const priorOf = c => (state.prior && !c.fixed && state.prior.results[c.id]) || '';
   function priorLine(c, v) {
     const p = state.prior;
@@ -729,7 +731,7 @@
     const was = priorOf(c), ch = CHANGE[Prior.change(was, v)];
     const fd = p.findings.filter(f => parseIds(f.C).includes(c.id));
     if (!was && !fd.length) return null;
-    return h('p', { class: 'prior-line' }, `ปี ${p.year}: `, was ? h('span', { class: 'pv ' + resultClass(was) }, was) : 'ไม่มีผล',
+    return h('p', { class: 'prior-line' }, priorTag(), was ? h('span', { class: 'pv ' + resultClass(was) }, was) : 'ไม่มีผล',
       was && ch ? h('span', { class: 'chg ' + ch[1] }, ch[0]) : null,
       fd.map(f => h('button', { class: 'linkbtn', title: trunc(f.E, 200), onclick: () => gotoPrior(f.uid) }, `Finding ปีก่อน${f.F ? ' (' + f.F + ')' : ''}`)));
   }
@@ -742,7 +744,13 @@
     if (!p) return null;
     const box = h('details', { class: 'card prior-find', open: wasOpen === null ? p.findings.some(f => !f.follow) : wasOpen });
     const title = h('summary');
-    const paintTitle = () => title.replaceChildren(h('strong', {}, `Finding ปี ${p.year}`), ` — ลงผลติดตามแล้ว ${p.findings.filter(f => f.follow).length}/${p.findings.length}`);
+    const paintTitle = () => {
+      const left = p.findings.filter(f => !f.follow).length, still = p.findings.filter(f => f.follow && f.follow !== 'verified').length;
+      title.replaceChildren(priorTag(), h('strong', {}, p.findings.length ? 'Finding ที่ต้องติดตาม' : 'ไม่มี Finding'),
+        ...(!p.findings.length ? [] : [
+          left ? h('span', { class: 'badge-pending' }, `เหลือ ${left} ข้อ`) : h('span', { class: 'badge-done' }, '✓ ติดตามครบแล้ว'),
+          still ? h('span', { class: 'badge-pending' }, `ยังไม่แก้ / พบซ้ำ ${still} ข้อ`) : null]).filter(Boolean));
+    };
     const touch = f => { f.fat = new Date(Math.max(Date.now(), f.fat ? Date.parse(f.fat) + 1 : 0)).toISOString(); markDirty(); paintTitle(); };
     paintTitle();
     box.append(title, h('p', { class: 'hint' }, 'อยู่ใน JSON เท่านั้น ไม่ถูก Export เพราะแบบฟอร์มให้ระบุเฉพาะข้อของรอบปีปัจจุบัน — ถ้าปีนี้ยังพบซ้ำ ให้เปิดเป็น Finding ใหม่ของปีนี้'),
@@ -1897,7 +1905,7 @@
     }
     const pr = Prior.planMerge(state.prior, works), priorNews = !!pr && !!(pr.from || pr.updated);
     const usePrior = () => priorNews && pr.on;
-    const priorEl = !pr || !(priorNews || pr.conflicts.length) ? null : h('div', { class: 'mg-lead' },
+    const priorEl = !pr || !(priorNews || pr.conflicts.length) ? null : h('div', { class: 'mg-lead mg-prior' },
       priorNews ? h('label', {}, h('input', { type: 'checkbox', checked: true, onchange: e => { pr.on = e.target.checked; refresh(); } }),
         h('strong', {}, pr.from ? `นำผลปี ${pr.year} จาก ${pr.from} เข้ามาเป็นข้อมูลอ้างอิง` : `อัปเดตผลติดตาม Finding ปี ${pr.year} ${pr.updated} ข้อ`)) : null,
       pr.conflicts.length ? h('p', { class: 'warn-text small' }, `⚠ ${pr.conflicts.join(', ')} อ้างอิงผลปีก่อนคนละชุดกับ${pr.from ? ' ' + pr.from : 'งานหลัก'} — ไม่นำเข้าส่วนนั้น`) : null);

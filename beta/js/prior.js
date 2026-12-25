@@ -115,6 +115,7 @@ const Prior = (() => {
     const old = Scoring.compute(tpl.controls, c => c.fixed || p.results[c.id] || '', p.rla);
     const topic = c => { const s = c.sheet.replace(/^4\.\s*/, ''); return s === 'D1' ? c.cat : s === 'D3' ? '3' : s.slice(1); };
     const kpi = (l, v, s, cls = '') => h('div', { class: 'kpi ' + cls }, h('div', { class: 'kpi-l' }, l), h('div', { class: 'kpi-v' }, v), h('div', { class: 'kpi-s' }, s));
+    const yth = x => h('th', { class: x === String(p.year) ? 'prior' : '' }, x);   // หัวคอลัมน์ของปีก่อนใช้สีเดียวกับในแอป
     const n = (x, cls = '') => h('td', { class: 'n ' + cls }, x);
     // คะแนนที่ยังประเมินไม่ครบจะต่ำกว่าจริง (สูตรของแบบฟอร์มนับข้อว่างเป็น 0) จึงไม่แสดงเป็นตัวเลข
     const sc = r => r.blank ? null : r.K;
@@ -128,7 +129,7 @@ const Prior = (() => {
     const rows = score.rows.map((r, i) => [r, i]).filter(([r]) => r.level === 2 || r.key === '3');
     const linked = id => state.findings.map((f, i) => ctx.parseIds(f.C).includes(id) ? '#' + (i + 1) : '').filter(Boolean).join(', ');
     const table = (list, empty) => !list.length ? h('p', { class: 'rep-note' }, empty) : h('table', { class: 'rep-table' },
-      h('thead', {}, h('tr', {}, ['Control', 'การควบคุม', String(p.year), 'ปีนี้', 'Finding'].map(x => h('th', {}, x)))),
+      h('thead', {}, h('tr', {}, ['Control', 'การควบคุม', String(p.year), 'ปีนี้', 'Finding'].map(yth))),
       h('tbody', {}, list.map(x => h('tr', {}, h('td', { class: 'id' }, x.c.id), h('td', {}, U.trunc(x.c.text, 130)), n(x.was), n(x.now), n(linked(x.c.id) || '–')))));
     const done = p.findings.filter(f => f.follow).length;
     return root(
@@ -140,7 +141,7 @@ const Prior = (() => {
         kpi('ปีนี้ยังไม่ประเมิน', by('todo').length, 'ข้อ'), kpi(`Finding ปี ${p.year}`, `${done}/${p.findings.length}`, 'ลงผลติดตามแล้ว')),
       h('h2', {}, 'คะแนนรายหัวข้อ (Basic controls เต็ม 3)'),
       h('table', { class: 'rep-table' },
-        h('thead', {}, h('tr', {}, ['หัวข้อ', String(p.year), 'ปีนี้', 'ต่าง', 'ดีขึ้น', 'แย่ลง', 'เท่าเดิม', 'ยังไม่ประเมิน'].map(x => h('th', {}, x)))),
+        h('thead', {}, h('tr', {}, ['หัวข้อ', String(p.year), 'ปีนี้', 'ต่าง', 'ดีขึ้น', 'แย่ลง', 'เท่าเดิม', 'ยังไม่ประเมิน'].map(yth))),
         h('tbody', {}, rows.map(([r, i]) => { const l = U.label(ctx, r.row); return row(r, i, `D${r.key} ${l.th || l.en}`); })),
         h('tfoot', {}, row(score.total, -1, 'รวม'))),
       h('p', { class: 'rep-note' }, 'คะแนนคิดจาก Basic controls ส่วนจำนวนข้อที่ดีขึ้น/แย่ลง/เท่าเดิม นับรวม Advanced controls · "ยังไม่ครบ" = มีข้อที่ยังไม่ได้เลือกผล (รวมข้อนอกระดับ RLA ที่ยังไม่ได้ระบุ N/A) จึงยังไม่แสดงคะแนน'),
@@ -149,7 +150,7 @@ const Prior = (() => {
       by('na').length ? [h('h2', {}, `เปลี่ยนเข้า/ออกจาก N/A (${by('na').length})`), table(by('na'), '')] : null,
       h('h2', {}, `การติดตาม Finding ปี ${p.year} (${p.findings.length})`),
       !p.findings.length ? h('p', { class: 'rep-note' }, 'ปีก่อนไม่มี Finding') : h('table', { class: 'rep-table' },
-        h('thead', {}, h('tr', {}, ['Control', 'ข้อตรวจพบปีก่อน', 'ระดับ', 'กำหนดเสร็จ', 'ผลติดตามปีนี้', 'หลักฐาน'].map(x => h('th', {}, x)))),
+        h('thead', {}, h('tr', {}, ['Control', 'ข้อตรวจพบปีก่อน', 'ระดับ', 'กำหนดเสร็จ', 'ผลติดตามปีนี้', 'หลักฐาน'].map((x, i) => h('th', { class: i < 4 ? 'prior' : '' }, x)))),
         h('tbody', {}, p.findings.map(f => h('tr', {}, h('td', { class: 'nowrap' }, ctx.parseIds(f.C).map(U.nb).join(',\n')), h('td', { class: 'pre' }, U.trunc(f.E, 300)), n(f.F || '–', 'rating-' + f.F), n(U.my(f.H)), h('td', {}, FOLLOW[f.follow] || 'ยังไม่ได้ติดตาม'), h('td', { class: 'pre' }, f.evidence || '–'))))),
       h('p', { class: 'rep-note' }, `ผลปี ${p.year} จากไฟล์ ${p.file} · คำนวณคะแนนสองปีด้วยสูตรเดียวกัน (6. Result ของแบบฟอร์มปีนี้) · ไม่รวม sheet 6.1 เพราะวิธีคิดคะแนนพิเศษต่างกัน`));
   }

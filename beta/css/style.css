@@ -365,12 +365,22 @@ body.drawer-open #toasts { right: auto; left: 16px; }
 
 /* ผลตรวจปีก่อน (ข้อมูลอ้างอิง) */
 .beta-tag { display: inline-block; margin-left: 6px; padding: 0 7px; border-radius: 4px; background: #f2b84b; color: #3a2a00; font-size: 11px; font-weight: 700; letter-spacing: .5px; vertical-align: 2px; }
-.prior-sum { margin: 0 0 10px; padding: 8px 12px; border-left: 4px solid var(--accent); background: #eef5fa; }
-.prior-line { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin: 6px 0; font-size: 13px; color: #5a636e; }
-.prior-line .pv { font-weight: 700; border: 1px dashed currentColor; border-radius: 10px; padding: 0 8px; background: none; }
+:root { --prior: #6f529c; --prior-ink: #553b80; --prior-bg: #f6f2fb; --prior-line: #dccfee; }
+.prior-tag { display: inline-block; padding: 0 8px; border-radius: 4px; background: var(--prior); color: #fff; font-size: 11px; font-weight: 700; line-height: 18px; white-space: nowrap; }
+.prior-sum { margin: 0 0 10px; padding: 8px 12px; border: 1px solid var(--prior-line); border-left: 4px solid var(--prior); border-radius: 6px; background: var(--prior-bg); }
+.prior-sum .prior-tag { margin-right: 8px; }
+.card.prior-find { background: var(--prior-bg); border-color: var(--prior-line); border-left: 4px solid var(--prior); }
+.prior-find > summary { color: var(--prior-ink); }
+.prior-find > summary > * { margin-right: 8px; }
+.prior-find > .hint { margin: 8px 0 14px; }
+.mg-lead.mg-prior { background: var(--prior-bg); border-color: var(--prior-line); border-left-color: var(--prior); }
+.badge-done { font-size: 11px; font-weight: 700; color: var(--ok); background: var(--ok-bg); border: 1px solid #b5dcc5; border-radius: 4px; padding: 0 6px; }
+.rep-table th.prior { background: #e6dcf3; color: var(--prior-ink); }
+.prior-line { display: flex; flex-wrap: wrap; gap: 6px 10px; align-items: center; margin: 6px 0; padding: 4px 8px; border-radius: 6px; background: var(--prior-bg); font-size: 13px; color: #5a636e; }
+.prior-line .pv { font-weight: 700; border: 1px dashed currentColor; border-radius: 10px; padding: 0 8px; background: #fff; }
 .prior-line .pv.ok { color: var(--ok); } .prior-line .pv.part { color: #9a6200; } .prior-line .pv.gap { color: var(--gap); } .prior-line .pv.na { color: var(--na); }
 .chg-better { color: #1d7a46; font-weight: 700; } .chg-worse { color: #b3261e; font-weight: 700; }
-.prior-item { border-top: 1px solid var(--line); padding: 12px 0; }
+.prior-item { border-top: 1px solid var(--prior-line); padding: 12px 0; }
 .prior-item header { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; }
 .prior-item .chips { margin-top: 0; }
 .prior-item > .btn { margin-top: 10px; }

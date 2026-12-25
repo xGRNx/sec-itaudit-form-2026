@@ -1,4 +1,4 @@
-# Thai SEC IT Audit Form 2026 — BETA (v2.5.0-beta.1)
+# Thai SEC IT Audit Form 2026 — BETA (v2.5.0-beta.2)
 
 > **รุ่นทดสอบ** สำหรับลองใช้ผลตรวจปีก่อนเป็นข้อมูลอ้างอิง — ตัวหลักอยู่ที่โฟลเดอร์บนสุดของ repo
 
