@@ -4,6 +4,7 @@
  *   detail   = Detailed Summary (A4 แนวนอน)
  *   findings = Finding คงค้าง (A4 แนวนอน)
  *   daily    = สรุปประจำวัน (A4 แนวตั้ง) — ใช้เวลาที่แก้ใน JSON ไม่ใช้คะแนน
+ *   compare  = เทียบกับปีก่อน (A4 แนวตั้ง) — เนื้อหาอยู่ใน prior.js แสดงเมื่อเปิดผลปีก่อนไว้
  * ตัวเลขทั้งหมดมาจาก Scoring.compute() ซึ่งใช้ logic เดียวกับ sheet "6. Result"
  */
 'use strict';
@@ -14,6 +15,7 @@ const Reports = (() => {
     detail: { title: 'Detailed Summary', orientation: 'landscape', file: 'Detailed' },
     findings: { title: 'Finding คงค้าง', orientation: 'landscape', file: 'OpenFindings' },
     daily: { title: 'สรุปประจำวัน', orientation: 'portrait', file: 'Daily' },
+    compare: { title: 'เทียบกับปีก่อน', orientation: 'portrait', file: 'YearCompare' },
   };
   const DAY = 86400000;
 
@@ -43,7 +45,7 @@ const Reports = (() => {
    */
   function build(kind, ctx) {
     const meta = KINDS[kind];
-    const el = { summary: summary, detail: detail, findings: openFindings, daily: daily }[kind](ctx);
+    const el = { summary: summary, detail: detail, findings: openFindings, daily: daily, compare: c => Prior.report(c, { header, label, num, trunc, nb, my }) }[kind](ctx);
     const stamp = (kind === 'daily' ? ctx.daily.day : ctx.settings.asOf).replace(/-/g, '');
     return { el, title: meta.title, orientation: meta.orientation, fileTitle: `ITAudit2569_${meta.file}_${stamp}` };
   }

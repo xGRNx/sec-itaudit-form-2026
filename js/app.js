@@ -11,7 +11,8 @@
 (() => {
   const T = TEMPLATE;
   const SCHEMA_VERSION = 1;
-  const APP_VERSION = '2.4.2';
+  const APP_VERSION = '2.5.0';
+  const MAX_TEXT = 32767; // จำนวนตัวอักษรสูงสุดต่อช่องของ Excel
 
   // ---------------- state ----------------
   let wb = null;          // workbook ต้นฉบับ (อยู่ในหน่วยความจำ)
@@ -24,7 +25,7 @@
   let dirty = false;
   let tab = 'start';
   let ctlSheet = null;
-  const filters = { rla: 'auto', status: 'all', q: '' };
+  const filters = { rla: 'auto', status: 'all', q: '', prior: true };
   // การนำทาง (hash routing → ปุ่มย้อนของเบราว์เซอร์/เมาส์ใช้ได้)
   const scrollMemo = {};      // ตำแหน่งเลื่อนหน้าของแต่ละหน้า
   let pendingNav = null;      // {key, scroll: 'top'|'restore', then}
@@ -36,8 +37,9 @@
   let leaveViaNext = false;   // ออกจาก sheet ด้วยปุ่ม "ถัดไป →" → แจ้งข้อที่ค้าง
 
   function freshState() {
-    return { cells: {}, findings: [], notes: {}, report: freshReportSettings(), scope: freshScopeInfo(), log: Merge.freshLog() };
+    return { cells: {}, findings: [], notes: {}, report: freshReportSettings(), scope: freshScopeInfo(), log: Merge.freshLog(), prior: null, bad: {} };
   }
+  // bad = ผลประเมินในไฟล์ที่ไม่ตรงตัวเลือกของแบบฟอร์ม (control ID → ค่าเดิม) — ยังไม่นับว่าประเมิน จนกว่าผู้ใช้จะเลือกใหม่
   /** ข้อมูลประกอบแท็บ 3 ที่แบบฟอร์มไม่มีช่องให้กรอก (เก็บใน JSON เท่านั้น)
    *  types = ประเภทธุรกิจที่เลือก · auto = ชื่อระบบที่แอปเติมให้ · reasons = เหตุผลที่ไม่นำระบบแนะนำเข้าขอบเขต */
   function freshScopeInfo() {
@@ -182,7 +184,7 @@
       const def = { col: c.col, type: c.type, label: clean(await val(B.sheet, c.col + A.headerRow)) };
       if (c.type === 'list') def.options = await optionsFor(B.sheet, c.col + A.rows[0]);
       t.auditorCols.push(def);
-      for (const r of A.rows) reg(B.sheet, c.col + r, { type: c.type });
+      for (const r of A.rows) reg(B.sheet, c.col + r, { type: c.type, options: def.options });
     }
     t.auditorExamples = [];
     for (const r of A.exampleRows) t.auditorExamples.push(await Promise.all(A.cols.map(c => val(B.sheet, c.col + r).then(clean))));
@@ -203,7 +205,7 @@
         options: await optionsFor(SY.sheet, 'B' + g.rows[0]),
       };
       for (const r of g.rows) {
-        reg(SY.sheet, 'B' + r, { type: grp.options.length ? 'list' : 'text' });
+        reg(SY.sheet, 'B' + r, { type: grp.options.length ? 'list' : 'text', options: grp.options });
         if (g.other) reg(SY.sheet, 'C' + r, { type: 'text' });
       }
       t.sysGroups.push(grp);
@@ -217,7 +219,7 @@
       const def = { col: c.col, type: c.type, label: clean(await val(SC.sheet, c.col + SC.headerRow)) };
       if (c.type === 'list') def.options = await optionsFor(SC.sheet, c.col + SC.rows[0]);
       t.scopeCols.push(def);
-      for (const r of SC.rows) reg(SC.sheet, c.col + r, { type: c.type });
+      for (const r of SC.rows) reg(SC.sheet, c.col + r, { type: c.type, options: def.options });
     }
     t.scopeExamples = [];
     for (const r of SC.exampleRows) t.scopeExamples.push(await Promise.all(SC.cols.map(c => val(SC.sheet, c.col + r).then(clean))));
@@ -329,6 +331,61 @@
     return t;
   }
 
+  // ---------------- ตรวจค่าที่อ่านจากไฟล์ (ใช้ชุดเดียวกันทั้ง xlsx และ JSON) ----------------
+  const ctlOptions = c => c.type === 'Maturity' ? ['M1', 'M2', 'M3', 'M4', 'M5', 'N/A'] : ['Yes', 'Partial', 'No', 'N/A'];
+  /** เป็นวันที่ (YYYY-MM-DD) หรือเดือน (YYYY-MM) ที่มีจริง — ปี พ.ศ. ยังผ่าน เพื่อให้ validate เตือนเรื่องปีโดยตรง */
+  function okDate(v, type) {
+    const m = (type === 'month' ? /^(\d{4})-(\d{2})()$/ : /^(\d{4})-(\d{2})-(\d{2})$/).exec(v || '');
+    if (!m || +m[1] < 2000 || +m[1] > 2700) return false;
+    const day = m[3] ? +m[3] : 1, d = new Date(Date.UTC(+m[1], +m[2] - 1, day));
+    return d.getUTCMonth() === +m[2] - 1 && d.getUTCDate() === day;
+  }
+  /** ค่าวันที่จากไฟล์ → รูปแบบของแอป ถ้าอ่านไม่ได้ให้คงข้อความเดิมไว้ (เช่น "Q1/2570" หรือเลข 2027 ที่ไม่ใช่วันที่) */
+  function fitDate(v, type) {
+    let s = String(v);
+    if (typeof v === 'number' && v >= 36526 && v < 293000) s = XL.serialToISO(v); // 36526 = 1 ม.ค. 2000
+    const iso = (/^\s*(\d{4}-\d{2}-\d{2})(?:T[\d:.]+Z?)?\s*$/.exec(s) || [])[1];
+    const t = iso && okDate(iso, 'date') ? (type === 'month' ? iso.slice(0, 7) : iso) : clean(s);
+    return okDate(t, type) ? t : clean(s) ? s : '';
+  }
+  /** ต่างกันแค่ช่องว่าง → ใช้ข้อความตามตัวเลือกของแบบฟอร์ม · ไม่ตรงจริง → คงค่าเดิมไว้ให้ validate เตือน */
+  function fitOption(v, options) {
+    if (!options || options.includes(v)) return v;
+    const hit = options.find(o => clean(o) === clean(v));
+    return hit === undefined ? v : hit;
+  }
+  const inOptions = (v, options) => !(options || []).length || options.includes(v);
+  /** จัดค่าที่อ่านมาให้เป็นรูปแบบของแอป และแยกผลประเมินที่ไม่ตรงตัวเลือกออกมาไว้ที่ st.bad */
+  function tidy(st, t) {
+    for (const [sheet, defs] of Object.entries(t.fields)) {
+      const o = st.cells[sheet];
+      if (!o) continue;
+      for (const [ref, def] of Object.entries(defs)) {
+        if (o[ref] === undefined) continue;
+        if (def.type === 'date') o[ref] = fitDate(o[ref], 'date');
+        else if (def.type === 'list') o[ref] = fitOption(o[ref], def.options);
+        if (o[ref] === '') delete o[ref];
+      }
+    }
+    for (const f of st.findings) {
+      if (f.H) f.H = fitDate(f.H, 'month');
+      for (const k of ['B', 'D', 'F']) if (f[k]) f[k] = fitOption(f[k], t.findColByKey[k].options);
+    }
+    const ids = [];
+    let fixed = 0;
+    for (const c of t.controls) {
+      const o = st.cells[c.sheet], v = o && o[c.cell];
+      if (v === undefined) continue;
+      if (c.fixed) { delete o[c.cell]; fixed++; continue; }
+      const x = clean(v);
+      if (ctlOptions(c).includes(x)) { o[c.cell] = x; continue; }
+      delete o[c.cell];
+      if (x) { st.bad[c.id] = x; ids.push(c.id); }
+    }
+    return { ids, fixed };
+  }
+  const idList = (ids, n = 8) => ids.slice(0, n).join(', ') + (ids.length > n ? ` และอีก ${ids.length - n} ข้อ` : '');
+
   /** อ่านค่าที่กรอกอยู่แล้วในไฟล์ (กรณีโหลดไฟล์ที่เคย export ไว้) */
   async function readExistingValues(workbook, t) {
     const st = freshState();
@@ -336,7 +393,7 @@
       for (const [ref, def] of Object.entries(defs)) {
         let v = await XL.value(workbook, sheet, ref);
         if (v === null || v === undefined || v === '') continue;
-        if (def.type === 'date' && typeof v === 'number') v = XL.serialToISO(v);
+        if (def.type === 'date') v = fitDate(v, 'date');
         else if (def.type === 'taxid' && typeof v === 'number') v = String(Math.round(v)).padStart(13, '0');
         else v = String(v);
         if (!st.cells[sheet]) st.cells[sheet] = {};
@@ -355,17 +412,23 @@
       for (const c of F.cols) {
         let v = await XL.value(workbook, F.sheet, c.col + r);
         if (v === null || v === '') continue;
-        if (c.type === 'month' && typeof v === 'number') v = XL.serialToISO(v).slice(0, 7);
+        if (c.type === 'month') v = fitDate(v, 'month');
         f[c.key] = String(v);
         any = true;
       }
       if (any) st.findings.push(f);
     }
+    tidy(st, t);
     return st;
   }
 
   // ---------------- control helpers ----------------
   function ctlValue(c) { return c.fixed || getVal(c.sheet, c.cell); }
+  /** ค่าเดิมในไฟล์ที่ไม่ตรงตัวเลือก และผู้ใช้ยังไม่ได้เลือกผลใหม่ */
+  function badOf(c) { return ctlValue(c) ? '' : (state.bad[c.id] || ''); }
+  /** ผู้ใช้เลือกหรือล้างผลประเมินเอง */
+  function setResult(c, v) { delete state.bad[c.id]; setVal(c.sheet, c.cell, v); }
+  const hasNote = id => { const n = state.notes[id]; return !!(n && (clean(n.note) || clean(n.evidence))); };
   function rlaCol() {
     if (filters.rla === 'all') return null;
     if (filters.rla !== 'auto') return filters.rla;
@@ -463,7 +526,7 @@
     const d = new Date();
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
   }
-  function isOverdue(f) { return f.status !== 'Closed' && f.H && f.H < thisMonth(); }
+  function isOverdue(f) { return f.status !== 'Closed' && okDate(f.H, 'month') && f.H < thisMonth(); }
 
   // ---------------- header ----------------
   function updateHeader() {
@@ -577,7 +640,20 @@
     return sel;
   }
   let dlSeq = 0;
+  /** ช่องวันที่/เดือน — ถ้าค่าที่มีอยู่อ่านไม่ได้ ให้แสดงค่าเดิมใต้ช่อง เพราะช่องวันที่ของเบราว์เซอร์จะขึ้นว่างเฉย ๆ */
+  function dateInput(type, value, onChange) {
+    const bad = !!value && !okDate(value, type);
+    let note = null;
+    const drop = () => { if (note) note.remove(); };
+    const inp = h('input', { type, value: bad ? '' : value || '', onchange: e => { onChange(e.target.value); drop(); }, placeholder: type === 'month' ? 'YYYY-MM' : null });
+    if (!bad) return inp;
+    note = h('small', { class: 'warn-text' }, `ค่าเดิม "${trunc(value, 60)}" อ่านเป็น${type === 'month' ? 'เดือน/ปี' : 'วันที่'}ไม่ได้ `,
+      h('button', { type: 'button', class: 'linkbtn', onclick: e => { e.preventDefault(); onChange(''); drop(); inp.focus(); } }, 'ลบค่าเดิม'));
+    return h('span', { class: 'dl' }, inp, note);
+  }
   function inputFor(type, value, onChange, opts = {}) {
+    // ช่องบรรทัดเดียวของเบราว์เซอร์ตัดการขึ้นบรรทัดทิ้งเมื่อแก้ไข จึงใช้ช่องหลายบรรทัดเมื่อค่าเดิมมีหลายบรรทัด
+    if (['text', 'email', 'datalist'].includes(type) && /[\r\n]/.test(value || '')) type = 'textarea';
     switch (type) {
       case 'list': return selectEl(opts.options, value, onChange);
       case 'datalist': {
@@ -587,8 +663,7 @@
           h('datalist', { id }, (opts.options || []).map(o => h('option', { value: o }))));
       }
       case 'textarea': return h('textarea', { rows: opts.rows || 3, oninput: e => onChange(e.target.value), placeholder: opts.placeholder || '' }, value || '');
-      case 'date': return h('input', { type: 'date', value: value || '', onchange: e => onChange(e.target.value) });
-      case 'month': return h('input', { type: 'month', value: value || '', onchange: e => onChange(e.target.value), placeholder: 'YYYY-MM' });
+      case 'date': case 'month': return dateInput(type, value, onChange);
       case 'taxid': return h('input', { type: 'text', inputmode: 'numeric', maxlength: 13, value: value || '', placeholder: '13 หลัก', oninput: e => { e.target.value = e.target.value.replace(/\D/g, ''); onChange(e.target.value); } });
       case 'email': return h('input', { type: 'email', value: value || '', oninput: e => onChange(e.target.value) });
       default: return h('input', { type: 'text', value: value || '', oninput: e => onChange(e.target.value), placeholder: opts.placeholder || '' });
@@ -663,6 +738,8 @@
         'แบ่งกันตรวจหลายคน: แต่ละคนเริ่มจากแบบฟอร์มเปล่า ทำเฉพาะ Controls และ Finding ส่วนของตัวเอง แล้วส่ง JSON ให้ audit lead — lead เลือกไฟล์ของทุกคนที่นี่ (เปิดงานหลักไว้ก่อน หรือเลือกไฟล์งานหลักรวมมาด้วยก็ได้) ทำซ้ำได้ทุกวัน แอปใช้ของที่แก้ล่าสุดและแสดงสรุปก่อนยืนยัน · ควรรวมให้ครบก่อนดำเนินการต่อ',
         h('div', {}, h('button', { class: 'btn', onclick: () => $('#mergeFiles').click() }, 'เลือกไฟล์ JSON ของทีม…'),
           mergeUndo ? [' ', h('button', { class: 'btn danger', onclick: undoMerge }, 'ย้อนการรวมครั้งล่าสุด')] : null)),
+      option('⑤', 'เปิดผลตรวจปีก่อนเป็นข้อมูลอ้างอิง (xlsx)',
+        'ใช้ดูเทียบรายข้อและติดตาม Finding ปีก่อน — อ่านอย่างเดียว ไม่เติมเป็นคำตอบของปีนี้ และไม่ถูกเขียนลงไฟล์ Excel ที่ Export · ผลปีก่อนจะถูกเก็บในไฟล์ JSON ของงานนี้ด้วย', priorBox()),
       h('div', { class: 'card privacy' },
         h('h3', {}, '🔒 ข้อมูลไม่ออกจากเครื่องของคุณ'),
         h('ul', {},
@@ -672,11 +749,123 @@
           h('li', {}, 'เก็บงานด้วยปุ่ม "บันทึกงาน (JSON)" และ "Export xlsx" — ไฟล์ทั้งสองมีข้อมูลการตรวจสอบ ควรเก็บตามนโยบายข้อมูลลับของบริษัท'))));
   }
 
+  // ---------------- ผลตรวจปีก่อน (ข้อมูลอ้างอิง) ----------------
+  function priorBox() {
+    const inp = h('input', { type: 'file', accept: '.xlsx', id: 'priorFile', hidden: true, onchange: e => { const f = e.target.files[0]; e.target.value = ''; if (f) loadPrior(f); } });
+    const pick = h('button', { class: 'btn', onclick: () => inp.click() }, state.prior ? 'เปลี่ยนไฟล์ปีก่อน…' : 'เลือกไฟล์ปีก่อน (.xlsx)…');
+    const p = state.prior;
+    if (!p) return h('div', {}, inp, pick);
+    return h('div', {}, inp,
+      h('div', { class: 'prior-sum' },
+        priorTag(), h('strong', {}, 'เปิดอยู่'), ` — ${p.file}`,
+        h('div', { class: 'muted small' }, `ผลประเมิน ${Object.keys(p.results).length} ข้อ · Finding ${p.findings.length} ข้อ${p.company ? ' · ' + p.company : ''}`),
+        p.skipped.length ? h('div', { class: 'warn-text small' }, `⚠ ไม่ได้เทียบ ${p.skipped.length} ข้อที่ข้อความหรือประเภทการวัดผลไม่ตรงกับแบบฟอร์มปีนี้`) : null),
+      pick, ' ', h('button', { class: 'btn danger', onclick: removePrior }, 'เอาข้อมูลปีก่อนออก'));
+  }
+  async function loadPrior(file) {
+    try {
+      if (!tpl) await loadTemplateBuffer(await embeddedBuffer(), EMBEDDED_TEMPLATE.fileName, 'embedded', true);
+      const oldWb = await XL.open(await file.arrayBuffer());
+      const oldTpl = await parseTemplate(oldWb);
+      const oldState = await readExistingValues(oldWb, oldTpl);
+      const next = Prior.fromWorkbook(oldTpl, oldState, tpl, file.name, new Date().toISOString());
+      const old = state.prior;
+      if (old && old.findings.some(f => f.follow || f.evidence)) {
+        if (!confirm('มีผลติดตาม Finding ปีก่อนที่ลงไว้แล้ว — เปลี่ยนไฟล์แล้วจะคงไว้เฉพาะข้อที่ข้อความตรงกัน ดำเนินการต่อ?')) return;
+        for (const f of next.findings) {
+          const o = old.year === next.year && old.findings.find(x => x.C === f.C && x.E === f.E);
+          if (o) Object.assign(f, { follow: o.follow, evidence: o.evidence, fat: o.fat });
+        }
+      }
+      state.prior = next;
+      markDirty();
+      const mine = clean(getVal(T.basic.sheet, 'C5'));
+      if (mine && next.company && mine !== clean(next.company)) toast(`⚠ ชื่อบริษัทในไฟล์ปีก่อน ("${next.company}") ไม่ตรงกับงานนี้ — ตรวจว่าเลือกไฟล์ถูก`, 'error');
+      toast(`เปิดผลปี ${next.year} แล้ว — เทียบได้ ${Object.keys(next.results).length} ข้อ · Finding ${next.findings.length} ข้อ`);
+      const odd = Object.keys(oldState.bad);
+      if (odd.length) toast(`⚠ ผลประเมินในไฟล์ปีก่อน ${odd.length} ข้อไม่ตรงตัวเลือกของแบบฟอร์ม จึงไม่ได้นำมาเทียบ: ${idList(odd)}`, 'error');
+      render();
+    } catch (err) {
+      console.error(err);
+      toast('เปิดผลปีก่อนไม่สำเร็จ: ' + err.message, 'error');
+    }
+  }
+  function removePrior() {
+    const n = state.prior.findings.filter(f => f.follow || f.evidence).length;
+    if (!confirm(`เอาผลตรวจปี ${state.prior.year} ออกจากงานนี้?${n ? `\nผลติดตาม Finding ปีก่อน ${n} ข้อที่ลงไว้จะหายไปด้วย` : ''}\nคำตอบและ Finding ของปีนี้ไม่ถูกแตะ`)) return;
+    state.prior = null;
+    if (/^prior/.test(filters.status)) filters.status = 'all';
+    if (reportKind === 'compare') reportKind = 'summary';
+    markDirty(); render();
+    toast('เอาข้อมูลปีก่อนออกแล้ว — ไฟล์ JSON ที่เคยบันทึกไว้ยังมีข้อมูลเดิมอยู่');
+  }
+  const CHANGE = { better: ['▲ ดีขึ้น', 'chg-better'], worse: ['▼ แย่ลง', 'chg-worse'], same: ['เท่าเดิม', ''], na: ['เปลี่ยนเข้า/ออกจาก N/A', ''] };
+  /** ป้ายกำกับข้อมูลปีก่อน — มีข้อความเสมอ ไม่ใช้สีอย่างเดียว */
+  const priorTag = () => h('span', { class: 'prior-tag' }, `ปีก่อน ${state.prior.year}`);
+  const priorOf = c => (state.prior && !c.fixed && state.prior.results[c.id]) || '';
+  function priorLine(c, v) {
+    const p = state.prior;
+    if (!p || !filters.prior || c.fixed) return null;
+    const was = priorOf(c), ch = CHANGE[Prior.change(was, v)];
+    const fd = p.findings.filter(f => parseIds(f.C).includes(c.id));
+    if (!was && !fd.length) return null;
+    return h('p', { class: 'prior-line' }, priorTag(), was ? h('span', { class: 'pv ' + resultClass(was) }, was) : 'ไม่มีผล',
+      was && ch ? h('span', { class: 'chg ' + ch[1] }, ch[0]) : null,
+      fd.map(f => h('button', { class: 'linkbtn', title: trunc(f.E, 200), onclick: () => gotoPrior(f.uid) }, `Finding ปีก่อน${f.F ? ' (' + f.F + ')' : ''}`)));
+  }
+  function gotoPrior(uid) {
+    navigate('findings', null, { then: () => { const el = document.getElementById('pf-' + uid); if (el) { el.closest('details').open = true; el.scrollIntoView({ block: 'center' }); } } });
+  }
+  /** Finding ปีก่อน: ลงผลติดตามได้ แต่ไม่ปนกับ Finding ของปีนี้และไม่ถูก Export */
+  function priorFindings(redraw, wasOpen) {
+    const p = state.prior;
+    if (!p) return null;
+    const box = h('details', { class: 'card prior-find', open: wasOpen === null ? p.findings.some(f => !f.follow) : wasOpen });
+    const title = h('summary');
+    const paintTitle = () => {
+      const left = p.findings.filter(f => !f.follow).length, still = p.findings.filter(f => f.follow && f.follow !== 'verified').length;
+      title.replaceChildren(priorTag(), h('strong', {}, p.findings.length ? 'Finding ที่ต้องติดตาม' : 'ไม่มี Finding'),
+        ...(!p.findings.length ? [] : [
+          left ? h('span', { class: 'badge-pending' }, `เหลือ ${left} ข้อ`) : h('span', { class: 'badge-done' }, '✓ ติดตามครบแล้ว'),
+          still ? h('span', { class: 'badge-pending' }, `ยังไม่แก้ / พบซ้ำ ${still} ข้อ`) : null]).filter(Boolean));
+    };
+    const touch = f => { f.fat = new Date(Math.max(Date.now(), f.fat ? Date.parse(f.fat) + 1 : 0)).toISOString(); markDirty(); paintTitle(); };
+    paintTitle();
+    box.append(title, h('p', { class: 'hint' }, 'อยู่ใน JSON เท่านั้น ไม่ถูก Export เพราะแบบฟอร์มให้ระบุเฉพาะข้อของรอบปีปัจจุบัน — ถ้าปีนี้ยังพบซ้ำ ให้เปิดเป็น Finding ใหม่ของปีนี้'),
+      ...(p.findings.length ? p.findings.map(f => {
+        const ids = parseIds(f.C), hits = state.findings.map((x, i) => [x, i]).filter(([x]) => parseIds(x.C).some(id => ids.includes(id)));
+        const sel = selectEl(Object.keys(Prior.FOLLOW), f.follow, v => { f.follow = v; touch(f); }, '— ยังไม่ได้ติดตาม —');
+        sel.querySelectorAll('option').forEach(o => { if (Prior.FOLLOW[o.value]) o.textContent = Prior.FOLLOW[o.value]; });
+        return h('article', { class: 'prior-item', id: 'pf-' + f.uid },
+          h('header', {}, h('span', { class: 'chips' }, ids.map(id => tpl.controlsById[id] ? h('button', { class: 'chip', onclick: () => gotoControl(id) }, '→ ' + id) : h('span', { class: 'muted' }, id))),
+            f.F ? h('span', { class: 'rating-' + f.F }, `ระดับ ${f.F}`) : null, f.H ? h('span', { class: 'muted small' }, `กำหนดเสร็จ ${f.H}`) : null,
+            hits.length ? h('span', { class: 'badge-pending' }, `ปีนี้มี Finding ที่ control เดียวกัน: ${hits.map(([, i]) => '#' + (i + 1)).join(', ')}`) : null),
+          h('p', { class: 'pre' }, f.E || '(ไม่มีข้อความ)'),
+          f.G ? h('p', { class: 'pre muted small' }, 'แผนแก้ไข: ' + f.G) : null,
+          h('div', { class: 'grid' },
+            h('label', { class: 'field' }, h('span', { class: 'lbl' }, 'ผลติดตามปีนี้'), sel),
+            h('label', { class: 'field wide' }, h('span', { class: 'lbl' }, 'หลักฐานที่ใช้ยืนยัน'), h('input', { type: 'text', value: f.evidence, placeholder: 'เช่น ชื่อไฟล์ วันที่ และตำแหน่งที่ค้นด้วย Ctrl+F ได้', oninput: e => { f.evidence = e.target.value; touch(f); } }))),
+          h('button', { class: 'btn small', onclick: () => {
+            if (state.findings.length >= T.findings.rows.length) { toast(`แบบฟอร์มรองรับสูงสุด ${T.findings.rows.length} ข้อ`, 'error'); return; }
+            const n = newFinding();
+            n.C = ids.filter(id => tpl.controlsById[id]).join(', ');
+            const first = parseIds(n.C)[0];
+            if (first) { n.B = domainFor(first); n.D = topicFor(first); }
+            state.findings.push(n); f.follow = 'repeat'; touch(f); redraw();
+            toast('เปิด Finding ใหม่ของปีนี้แล้ว — กรอกข้อตรวจพบจากหลักฐานปีนี้ (ไม่ได้คัดลอกข้อความปีก่อน)');
+            const el = document.getElementById('fd-' + n.uid); if (el) el.scrollIntoView({ behavior: 'smooth' });
+          } }, 'พบซ้ำ → เปิดเป็น Finding ปีนี้'));
+      }) : [h('p', { class: 'muted' }, 'ปีก่อนไม่มี Finding')]));
+    return box;
+  }
+
   // ---------------- tab: basic ----------------
   function renderBasic() {
     const S = T.basic.sheet;
     const issuesBox = h('div', { class: 'issues', id: 'basicIssues' });
     const page = h('section', { class: 'page' }, h('h2', {}, '1. ข้อมูลพื้นฐานเกี่ยวกับการตรวจสอบ'), issuesBox);
+    let rlaWas = companyCol();
+    const afterRla = () => { const now = companyCol(); if (now) { offerClearNa(rlaWas, now); rlaWas = now; } refreshBasicIssues(); };
     for (const g of tpl.basicGroups) {
       page.append(h('div', { class: 'card' },
         h('h3', {}, g.title),
@@ -684,7 +873,7 @@
         h('div', { class: 'grid' }, g.fields.map(f =>
           h('label', { class: 'field' + (f.wide ? ' wide' : '') },
             h('span', { class: 'lbl' }, f.label, ' ', cellTag(S, f.ref)),
-            cellInput(S, f.ref, f.type, { options: f.options, after: refreshBasicIssues }),
+            cellInput(S, f.ref, f.type, { options: f.options, after: f.ref === 'C26' ? afterRla : refreshBasicIssues }),
             f.hint ? h('small', { class: 'hint' }, f.hint) : null))),
         g.foot ? h('p', { class: 'hint pre' }, g.foot) : null));
     }
@@ -736,7 +925,7 @@
         h('h3', {}, g.title, g.limit ? h('span', { class: 'muted small' }, ' ' + g.limit) : null),
         g.desc ? h('p', { class: 'muted' }, g.desc) : null,
         g.example ? h('p', { class: 'hint' }, 'ตัวอย่าง: ' + g.example) : null,
-        h('table', { class: 'grid-table' },
+        h('table', { class: 'grid-table sys' },
           h('thead', {}, h('tr', {}, h('th', {}, '#'), h('th', {}, 'Vendor / Product'), g.other ? h('th', {}, 'อื่น ๆ (หากไม่มีใน dropdown)') : null)),
           h('tbody', {}, g.rows.map((r, i) => h('tr', {},
             h('td', { class: 'num' }, i + 1),
@@ -916,12 +1105,13 @@
         selectEl(['auto', 'H', 'M', 'L', 'S', 'all'], filters.rla, v => { filters.rla = v || 'auto'; render(); }, null)),
       h('span', { class: 'muted small' }, filters.rla === 'auto' ? (rlaLabel ? `(ตามแท็บ 1: ${rlaLabel})` : '(ยังไม่เลือก RLA ในแท็บ 1 → แสดงทั้งหมด)') : ''),
       h('label', {}, 'สถานะ ',
-        selectEl(['all', 'todo', 'gap', 'done'], filters.status, v => { filters.status = v || 'all'; render(); }, null)),
+        selectEl(['all', 'todo', 'gap', 'done', ...(state.prior ? ['priorGap', 'priorChg'] : [])], filters.status, v => { filters.status = v || 'all'; render(); }, null)),
       h('input', { type: 'search', placeholder: 'ค้นหา ID / ข้อความ', value: filters.q, oninput: e => { filters.q = e.target.value; drawList(); } }),
       h('button', { class: 'btn small', title: 'ใส่ N/A ให้ข้อที่ไม่อยู่ในระดับ RLA ของบริษัท (เฉพาะข้อที่ยังว่าง ทุก sheet)', onclick: fillNaForNonApplicable }, 'ใส่ N/A ข้อนอกระดับ RLA'));
+    if (state.prior) filterBar.append(h('label', { title: 'ปิดไว้ก่อนได้ ถ้าอยากประเมินโดยไม่เห็นผลปีก่อน' }, h('input', { type: 'checkbox', checked: filters.prior, onchange: e => { filters.prior = e.target.checked; drawList(); } }), ` แสดงผลปี ${state.prior.year}`));
     const remarks = h('div', { id: 'ctlRemarks' });
     // ป้ายตัวเลือกที่อ่านง่าย
-    const lbl = { auto: 'ตามแท็บ 1', H: 'สูง (H)', M: 'ปานกลาง (M)', L: 'ต่ำ (L)', S: 'ขนาดเล็ก (S)', all: 'แสดงทั้งหมด', todo: 'ยังไม่ประเมิน', gap: 'No / Partial / M1–M2', done: 'ประเมินแล้ว' };
+    const lbl = { priorGap: 'ปีก่อนยังไม่ถึง Yes / M3', priorChg: 'ผลเปลี่ยนจากปีก่อน', auto: 'ตามแท็บ 1', H: 'สูง (H)', M: 'ปานกลาง (M)', L: 'ต่ำ (L)', S: 'ขนาดเล็ก (S)', all: 'แสดงทั้งหมด', todo: 'ยังไม่ประเมิน', gap: 'No / Partial / M1–M2', done: 'ประเมินแล้ว' };
     filterBar.querySelectorAll('option').forEach(o => { if (lbl[o.value]) o.textContent = lbl[o.value]; });
 
     const list = h('div', { class: 'ctl-list', id: 'ctlList' });
@@ -936,6 +1126,8 @@
         if (filters.status === 'todo' && (v || c.fixed)) continue;
         if (filters.status === 'gap' && !isGap(v)) continue;
         if (filters.status === 'done' && !v) continue;
+        if (filters.status === 'priorGap' && !Prior.notFull(priorOf(c))) continue;
+        if (filters.status === 'priorChg' && !['better', 'worse', 'na'].includes(Prior.change(priorOf(c), v))) continue;
         if (q && !(c.id.toLowerCase().includes(q) || c.text.toLowerCase().includes(q) || (state.notes[c.id] && JSON.stringify(state.notes[c.id]).toLowerCase().includes(q)))) continue;
         if (lastHeader) { out.push(h('h' + (lastHeader.level + 1), { class: 'sec-h' }, lastHeader.text)); lastHeader = null; }
         out.push(controlCard(c));
@@ -975,12 +1167,17 @@
   }
   function controlCard(c) {
     const card = h('article', { class: 'ctl', id: 'ctl-' + c.id.replace(/\W+/g, '_') });
+    const answer = v => { setResult(c, v); paint(); drawCtlNav(); drawRemarks(); };
     function paint() {
+      // การ์ดวาดใหม่ทั้งใบ → จำโฟกัสและกล่องที่เปิดอยู่ไว้คืนหลังวาด
+      const act = card.contains(document.activeElement) ? document.activeElement.dataset.k : '';
+      const wasOpen = {};
+      card.querySelectorAll('details').forEach(d => { wasOpen[d.dataset.k] = d.open; });
       const v = ctlValue(c);
       const col = companyCol();
       const unanswered = visited.has(c.sheet) && !c.fixed && !v && (!col || c.appl[col]);
       card.className = 'ctl ' + resultClass(v) + (isApplicable(c) ? '' : ' notappl') + (unanswered ? ' unanswered' : '') + (drawer && drawer.control === c ? ' drawer-src' : '');
-      const opts = c.type === 'Maturity' ? ['M1', 'M2', 'M3', 'M4', 'M5', 'N/A'] : ['Yes', 'Partial', 'No', 'N/A'];
+      const opts = ctlOptions(c), bad = c.fixed ? '' : badOf(c);
       const note = state.notes[c.id] || {};
       const linked = findingsForControl(c.id);
       const badges = ['H', 'M', 'L', 'S'].map(k => h('span', { class: 'badge' + (c.appl[k] ? ' on' : ''), title: { H: 'RLA สูง', M: 'RLA ปานกลาง', L: 'RLA ต่ำ', S: 'ผู้ประกอบธุรกิจขนาดเล็ก (Cyber Hygiene)' }[k] }, k));
@@ -995,21 +1192,28 @@
           ? h('p', { class: 'fixed' }, `ผลการประเมิน: ${c.fixed} — แบบฟอร์มกำหนดไว้ (ไม่ต้องกรอก)`)
           : h('div', { class: 'results' },
             h('span', { class: 'lbl' }, c.type === 'Maturity' ? 'Maturity:' : 'ผลการประเมิน:'),
-            opts.map(o => h('button', { class: 'res ' + resultClass(o) + (v === o ? ' sel' : ''), onclick: () => { setVal(c.sheet, c.cell, v === o ? '' : o); paint(); drawCtlNav(); drawRemarks(); } }, o)),
-            v ? h('button', { class: 'linkbtn', onclick: () => { setVal(c.sheet, c.cell, ''); paint(); drawCtlNav(); drawRemarks(); } }, 'ล้าง') : null),
+            opts.map(o => h('button', { class: 'res ' + resultClass(o) + (v === o ? ' sel' : ''), 'data-k': 'res-' + o, onclick: () => answer(v === o ? '' : o) }, o)),
+            v ? h('button', { class: 'linkbtn', 'data-k': 'clear', onclick: () => answer('') }, 'ล้าง') : null),
+        bad ? h('p', { class: 'warn-text' }, `ค่าเดิม "${trunc(bad, 60)}" ไม่ตรงตัวเลือกของแบบฟอร์ม จึงยังไม่นับว่าประเมิน — เลือกผลใหม่ `,
+          h('button', { class: 'linkbtn', 'data-k': 'clear', onclick: () => answer('') }, 'ลบค่าเดิม')) : null,
+        priorLine(c, v),
         (c.type === 'Maturity' && /^M[1-5]$/.test(v)) ? h('p', { class: 'matdesc' }, h('strong', {}, v + ': '), c.mat[+v[1] - 1]) : null,
-        c.type === 'Maturity' ? h('details', {}, h('summary', {}, 'ดูคำอธิบาย Maturity ทั้ง 5 ระดับ'),
+        c.type === 'Maturity' ? h('details', { 'data-k': 'mat', open: wasOpen.mat }, h('summary', { 'data-k': 'mat-s' }, 'ดูคำอธิบาย Maturity ทั้ง 5 ระดับ'),
           h('ol', { class: 'matlist' }, c.mat.map((m, i) => h('li', { class: v === 'M' + (i + 1) ? 'cur' : '' }, h('strong', {}, `M${i + 1}: `), m)))) : null,
-        h('details', { class: 'notes', open: !!(note.note || note.evidence) },
-          h('summary', {}, 'บันทึกของผู้ตรวจ ', h('span', { class: 'muted small' }, '(อยู่ใน JSON เท่านั้น ไม่ถูก Export ลงไฟล์ ก.ล.ต.)')),
+        h('details', { class: 'notes', 'data-k': 'notes', open: wasOpen.notes || !!(note.note || note.evidence) },
+          h('summary', { 'data-k': 'notes-s' }, 'บันทึกของผู้ตรวจ ', h('span', { class: 'muted small' }, '(อยู่ใน JSON เท่านั้น ไม่ถูก Export ลงไฟล์ ก.ล.ต.)')),
           h('label', { class: 'field wide' }, h('span', { class: 'lbl' }, 'Working note'),
             h('textarea', { rows: 2, oninput: e => setNote(c.id, 'note', e.target.value) }, note.note || '')),
           h('label', { class: 'field wide' }, h('span', { class: 'lbl' }, 'Evidence ref (ค้นด้วย Ctrl+F ได้)'),
             h('input', { type: 'text', value: note.evidence || '', placeholder: 'เช่น WP-07 IT · ไฟล์ Access Review Q3.xlsx · sheet "Leaver"', oninput: e => setNote(c.id, 'evidence', e.target.value) }))),
         h('footer', {},
           linked.length ? h('span', { class: 'linked' }, 'Finding: ', linked.map(([f, i]) => h('button', { class: 'linkbtn', title: 'เปิดแก้ไขในแผงด้านขวา', onclick: () => openFindingDrawer({ uid: f.uid, control: c }) }, `#${i + 1}${f.F ? ' (' + f.F + ')' : ''}`))) : null,
-          !c.fixed ? h('button', { class: 'btn small', onclick: () => openFindingDrawer({ control: c }) }, '+ สร้าง / ผูก Finding') : null),
+          !c.fixed ? h('button', { class: 'btn small', 'data-k': 'finding', onclick: () => openFindingDrawer({ control: c }) }, '+ สร้าง / ผูก Finding') : null),
       ].filter(Boolean));
+      if (act) {
+        const el = [...card.querySelectorAll('[data-k]')].find(x => x.dataset.k === act) || card.querySelector('.res'); // กด "ล้าง" แล้วปุ่มหายไป → ไปที่ปุ่มแรก
+        if (el) el.focus({ preventScroll: true });
+      }
     }
     paint();
     cardPaint[c.id] = paint;
@@ -1021,10 +1225,22 @@
     if (!Object.keys(state.notes[id]).length) delete state.notes[id];
     markDirty();
   }
+  /** เปลี่ยนระดับ RLA แล้วมีข้อที่เพิ่งเข้าข่ายแต่ยังเป็น N/A จากระดับเดิม → เสนอล้างเพื่อให้ประเมินใหม่ */
+  function offerClearNa(was, now) {
+    if (!was || was === now) return;
+    const hit = tpl.controls.filter(c => !c.fixed && !c.appl[was] && c.appl[now] && ctlValue(c) === 'N/A' && !hasNote(c.id));
+    if (!hit.length) return;
+    if (!confirm(`มี ${hit.length} ข้อที่เพิ่งเข้าข่ายตามระดับ RLA "${getVal(T.basic.sheet, 'C26')}" แต่ยังเป็น N/A จากระดับเดิม\n(${idList(hit.map(c => c.id))})\n\nล้าง N/A ของข้อเหล่านี้เพื่อประเมินใหม่ไหม?`)) {
+      toast(`ยังคง N/A ไว้ ${hit.length} ข้อ — ดูรายการได้ที่แท็บตรวจความครบถ้วน`, 'warn');
+      return;
+    }
+    hit.forEach(c => setVal(c.sheet, c.cell, ''));
+    toast(`ล้าง N/A แล้ว ${hit.length} ข้อ`);
+  }
   function fillNaForNonApplicable() {
     const col = T.rlaToCol[getVal(T.basic.sheet, 'C26')];
     if (!col) { toast('กรุณาเลือกระดับ RLA ในแท็บ 1 ก่อน', 'error'); return; }
-    const targets = tpl.controls.filter(c => !c.fixed && !c.appl[col] && !getVal(c.sheet, c.cell));
+    const targets = tpl.controls.filter(c => !c.fixed && !c.appl[col] && !getVal(c.sheet, c.cell) && !badOf(c));
     if (!targets.length) { toast('ไม่มีข้อที่ต้องใส่ N/A'); return; }
     if (!confirm(`ใส่ "N/A" ให้ ${targets.length} ข้อที่ไม่อยู่ในระดับ RLA "${getVal(T.basic.sheet, 'C26')}" และยังไม่ได้ประเมิน?\n(ข้อที่ประเมินไว้แล้วจะไม่ถูกเปลี่ยน)`)) return;
     targets.forEach(c => setVal(c.sheet, c.cell, 'N/A'));
@@ -1064,7 +1280,7 @@
     if (!drawer) return;
     const d = drawer;
     // ปิดเพราะเปลี่ยนหน้า/กดย้อน ระหว่างร่าง Finding ใหม่ที่พิมพ์ไว้แล้ว → บันทึกให้ ไม่ให้ข้อมูลหาย
-    if (d.mode === 'new' && d.view === 'new' && hasText(d.f) && (reason === 'navigate' || reason === 'switch')) {
+    if (d.mode === 'new' && hasText(d.f) && (reason === 'navigate' || reason === 'switch')) {
       state.findings.push(d.f); markDirty();
       toast(`บันทึกร่างเป็น Finding #${state.findings.length} ไว้ให้แล้ว`);
     }
@@ -1074,6 +1290,18 @@
     if (d.control && cardPaint[d.control.id]) cardPaint[d.control.id]();
     if (tab === 'controls') drawCtlNav();
   }
+  /** ก่อนบันทึก JSON / Export: ร่างที่พิมพ์ค้างในแผงด้านขวายังไม่อยู่ในงาน → บันทึกเป็น Finding ให้ แล้วเปิดแก้ต่อได้ */
+  function keepDraft() {
+    if (!drawer || drawer.mode !== 'new' || !hasText(drawer.f)) return;
+    state.findings.push(drawer.f);
+    drawer.mode = 'edit';
+    markDirty();
+    if (drawer.control && cardPaint[drawer.control.id]) cardPaint[drawer.control.id]();
+    drawDrawer();
+    toast(`บันทึกร่างเป็น Finding #${state.findings.length} ไว้ให้แล้ว`);
+  }
+  /** เปิดงานอื่นแทนงานเดิม → ร่างของงานเดิมต้องไม่ติดไปอยู่ในงานใหม่ */
+  function dropDraft() { if (drawer) { drawer.mode = 'cancel'; closeDrawer(); } }
   function relatedOrder(control) {
     // Finding ที่อยู่หัวข้อเดียวกันขึ้นก่อน → หมวดเดียวกัน → อื่น ๆ
     const topic = topicFor(control.id), dom = domainFor(control.id);
@@ -1150,7 +1378,7 @@
   }
   function tryCloseDrawer() {
     if (!drawer) return;
-    if (drawer.mode === 'new' && drawer.view === 'new' && hasText(drawer.f) && !confirm('ยกเลิกร่าง Finding นี้? (ข้อความที่พิมพ์จะหาย)')) return;
+    if (drawer.mode === 'new' && hasText(drawer.f) && !confirm('ยกเลิกร่าง Finding นี้? (ข้อความที่พิมพ์จะหาย)')) return;
     drawer.mode = 'cancel';
     closeDrawer();
   }
@@ -1197,7 +1425,7 @@
       h('div', { class: 'field' }, h('label', { class: 'field' }, h('span', { class: 'lbl' }, label(C.F)), selectEl(C.F.options, f.F, setLevel)), pendBox),
       h('label', { class: 'field' }, h('span', { class: 'lbl' }, label(C.H)), inputFor('month', f.H, v => { set('H', v); paintOverdue(); })),
       h('label', { class: 'field wide' }, h('span', { class: 'lbl' }, label(C.G)), inputFor('textarea', f.G, v => set('G', v), { rows: 3 })),
-      h('label', { class: 'field wide' }, h('span', { class: 'lbl' }, label(C.I)), inputFor('text', f.I, v => set('I', v))));
+      h('label', { class: 'field wide' }, h('span', { class: 'lbl' }, label(C.I)), inputFor('textarea', f.I, v => set('I', v), { rows: 2 })));
     paintPending();
     const priv = h('div', { class: 'private' },
       h('span', { class: 'muted small' }, 'ติดตามผล (อยู่ใน JSON เท่านั้น):'),
@@ -1211,7 +1439,7 @@
     const c = { H: 0, M: 0, L: 0, pending: 0, open: 0, closed: 0, overdue: 0 };
     for (const f of state.findings) {
       if (Merge.isPending(f)) c.pending++;
-      if (c[f.F] !== undefined) c[f.F]++;
+      if (['H', 'M', 'L'].includes(f.F)) c[f.F]++;
       if (f.status === 'Closed') c.closed++; else c.open++;
       if (isOverdue(f)) c.overdue++;
     }
@@ -1229,8 +1457,11 @@
         h('p', { class: 'hint' },
           `ตอน Export แอปจะกรอก ${T.findings.sheet}!E5 = ${c.M} (ปานกลาง) และ E6 = ${c.L} (ต่ำ) ให้ — ส่วน E4 (สูง) คำนวณด้วยสูตรของแบบฟอร์มเอง`));
     }
+    const priorEl = h('div');
     function draw() {
       drawSummary();
+      const shown = priorEl.firstElementChild;   // วาดใหม่แล้วคงสถานะเปิด/พับเดิมไว้
+      priorEl.replaceChildren(...[priorFindings(draw, shown ? shown.open : null)].filter(Boolean));
       if (!state.findings.length) { listEl.replaceChildren(h('p', { class: 'muted' }, 'ยังไม่มี Finding — กด "+ เพิ่ม Finding" หรือสร้างจากหน้า Controls')); return; }
       listEl.replaceChildren(...state.findings.map((f, i) => findingCard(f, i, draw, drawSummary)));
     }
@@ -1239,6 +1470,7 @@
       h('h2', {}, '5. สรุปประเด็นข้อตรวจพบ/ข้อบกพร่อง'),
       tpl.findNote ? h('p', { class: 'muted' }, tpl.findNote) : null,
       summary,
+      priorEl,
       h('details', { class: 'card' }, h('summary', {}, 'ดูตัวอย่างจากแบบฟอร์ม'),
         tpl.findExamples.map(ex => h('div', { class: 'example' }, tpl.findCols.map(c => ex[c.key] ? h('p', {}, h('strong', {}, clean(c.label).split('\n')[0] + ': '), String(ex[c.key])) : null)))),
       listEl,
@@ -1278,29 +1510,51 @@
   // ---------------- validation ----------------
   function validate() {
     const out = [];
-    const add = (level, tabName, msg) => out.push({ level, tab: tabName, msg });
+    // imp = พบตอนเปิดไฟล์ (ค่าอ่านไม่ได้/ไม่ตรงตัวเลือก) · ask = ต้องถามยืนยันก่อน Export
+    const add = (level, tabName, msg, flags = {}) => out.push({ level, tab: tabName, msg, ...flags });
     const B = T.basic.sheet, g = r => getVal(B, r);
     const DR = T.dateRules;
+    const badDate = (where, v, unit) => [`${where}: "${trunc(v, 60)}" อ่านเป็น${unit}ไม่ได้ — เลือกใหม่ (ถ้ายังไม่แก้ Export จะคงค่าเดิมไว้)`, { imp: true, ask: true }];
+    const badOption = (where, v) => [`${where}: "${trunc(v, 60)}" ไม่อยู่ในตัวเลือกของแบบฟอร์ม — เลือกใหม่`, { imp: true }];
+    if (tpl.version !== T.formYearLabel) add('warn', 'start', `ไฟล์ที่ใช้อยู่ระบุ "${tpl.version || 'ไม่ระบุรอบ'}" แต่เครื่องมือนี้ทำไว้สำหรับ "${T.formYearLabel}" — ผังเซลล์อาจไม่ตรง ตรวจไฟล์ที่ Export ทุกช่องก่อนนำส่ง`);
     if (tplMeta && tplMeta.revision && tplMeta.revision.status === 'older') add('warn', 'start', `กำลังใช้แบบฟอร์ม${tplMeta.revision.label} — แนะนำย้ายข้อมูลไปฉบับ 22 ก.ย. 2026 ที่หน้าเริ่มต้นก่อน Export ส่งจริง`);
     if (tplMeta && tplMeta.revision && tplMeta.revision.status === 'unknown') add('warn', 'start', 'สูตรในแบบฟอร์มที่ใช้อยู่ไม่ตรงกับฉบับที่รู้จัก — ตรวจฉบับกับเว็บไซต์ ก.ล.ต.');
     if (!g('C5')) add('error', 'basic', 'ยังไม่ได้กรอกชื่อบริษัท (C5)');
     if (!/^\d{12,13}$/.test(g('C7'))) add('error', 'basic', 'เลขทะเบียนนิติบุคคล (C7) ต้องเป็นตัวเลข 12–13 หลัก');
     if (!g('C9') || !g('F9') || !g('H9')) add('warn', 'basic', 'ข้อมูลผู้ประสานงาน (ชื่อ/เบอร์/อีเมล) ยังไม่ครบ');
     const auditorTypes = (tpl.fields[B].C16 || {}).options || [];
+    const okType = inOptions(g('C16'), auditorTypes);
     if (!g('C16')) add('error', 'basic', 'ยังไม่ได้เลือกผู้ดำเนินการตรวจสอบ (C16)');
+    else if (!okType) add('error', 'basic', ...badOption('ผู้ดำเนินการตรวจสอบ (C16)', g('C16')));
     else if (g('C16') !== auditorTypes[0] && !g('C18')) add('error', 'basic', 'กรณีใช้ผู้เชี่ยวชาญภายนอก/Co-Sourcing ต้องระบุชื่อบริษัทผู้ตรวจสอบ (C18)');
     if (!g('C23') || !g('E23')) add('error', 'basic', 'ยังไม่ได้กรอกวันที่ดำเนินการตรวจสอบให้ครบ (C23, E23)');
-    if (g('C23') && g('C23') < DR.min) add('error', 'basic', `วันเริ่มตรวจ (C23) ต้องไม่ก่อน ${DR.min}`);
-    if (g('E23') && (g('E23') < DR.min || g('E23') > DR.auditEndMax)) add('error', 'basic', `วันสุดท้ายของการตรวจ (E23) ต้องอยู่ระหว่าง ${DR.min} ถึง ${DR.auditEndMax}`);
-    if (g('C23') && g('E23') && g('E23') < g('C23')) add('error', 'basic', 'วันสุดท้ายของการตรวจ (E23) อยู่ก่อนวันเริ่มตรวจ (C23)');
-    for (const r of ['I16', 'I18']) if (g(r) && g(r) < DR.min) add('error', 'basic', `วันที่เสนอคณะกรรมการ (${r}) ต้องไม่ก่อน ${DR.min}`);
+    const d = r => okDate(g(r), 'date') ? g(r) : ''; // เทียบช่วงเฉพาะวันที่ที่อ่านได้
+    for (const [r, name] of [['C23', 'วันเริ่มตรวจ'], ['E23', 'วันสุดท้ายของการตรวจ'], ['I16', 'วันที่เสนอคณะกรรมการ'], ['I18', 'วันที่เสนอ Audit Committee']]) {
+      if (g(r) && !d(r)) add('error', 'basic', ...badDate(`${name} (${r})`, g(r), 'วันที่'));
+    }
+    if (d('C23') && d('C23') < DR.min) add('error', 'basic', `วันเริ่มตรวจ (C23) ต้องไม่ก่อน ${DR.min}`);
+    if (d('E23') && (d('E23') < DR.min || d('E23') > DR.auditEndMax)) add('error', 'basic', `วันสุดท้ายของการตรวจ (E23) ต้องอยู่ระหว่าง ${DR.min} ถึง ${DR.auditEndMax}`);
+    if (d('C23') && d('E23') && d('E23') < d('C23')) add('error', 'basic', 'วันสุดท้ายของการตรวจ (E23) อยู่ก่อนวันเริ่มตรวจ (C23)');
+    for (const r of ['I16', 'I18']) if (d(r) && (d(r) < DR.min || d(r) > DR.boardMax)) add('error', 'basic', `วันที่เสนอคณะกรรมการ (${r}) ต้องอยู่ระหว่าง ${DR.min} ถึง ${DR.boardMax}`);
     const beYear = v => /^\d{4}/.test(v || '') && +v.slice(0, 4) > 2100;
-    for (const r of ['C23', 'E23', 'I16', 'I18']) if (beYear(g(r))) add('error', 'basic', `วันที่ (${r}) ปี ${g(r).slice(0, 4)} ดูเหมือนเป็นปี พ.ศ. — แบบฟอร์มใช้ปี ค.ศ. (เช่น 2026)`);
+    for (const r of ['C23', 'E23', 'I16', 'I18']) if (beYear(d(r))) add('error', 'basic', `วันที่ (${r}) ปี ${g(r).slice(0, 4)} ดูเหมือนเป็นปี พ.ศ. — แบบฟอร์มใช้ปี ค.ศ. (เช่น 2026)`);
     if (g('C26') && g('C26') === T.rlaDefault) add('info', 'basic', `ระดับ RLA เป็น "${g('C26')}" ซึ่งเป็นค่าเริ่มต้นที่มากับแบบฟอร์มด้วย — ตรวจว่าตรงกับผลประเมิน RLA ของบริษัท`);
     if (!g('I16') && !g('I18')) add('warn', 'basic', 'ยังไม่ระบุวันที่เสนอผลต่อคณะกรรมการ (I16) หรือ Audit Committee (I18)');
-    const boardMax = [g('I16'), g('I18')].filter(Boolean).sort().pop();
-    if (boardMax && g('E23') && g('E23') > boardMax) add('warn', 'basic', 'วันที่เสนอต่อคณะกรรมการ/AC อยู่ก่อนวันสุดท้ายของการตรวจ (แบบฟอร์มจะขึ้นข้อความเตือนที่ H21)');
+    const boardMax = [d('I16'), d('I18')].filter(Boolean).sort().pop();
+    if (boardMax && d('E23') && d('E23') > boardMax) add('warn', 'basic', 'วันที่เสนอต่อคณะกรรมการ/AC อยู่ก่อนวันสุดท้ายของการตรวจ (แบบฟอร์มจะขึ้นข้อความเตือนที่ H21)');
     if (!g('C26')) add('error', 'basic', 'ยังไม่ได้เลือกระดับความเสี่ยง RLA (C26)');
+    else if (!inOptions(g('C26'), (tpl.fields[B].C26 || {}).options)) add('error', 'basic', ...badOption('ระดับความเสี่ยง RLA (C26)', g('C26')));
+    // ช่องอื่นที่แบบฟอร์มมี dropdown และความยาวข้อความ
+    const tooLong = (tabName, where, v) => { if (String(v || '').length > MAX_TEXT) add('error', tabName, `${where}: ยาว ${String(v).length.toLocaleString('en-US')} ตัวอักษร Excel รับได้ไม่เกิน ${MAX_TEXT.toLocaleString('en-US')} ต่อช่อง`, { ask: true }); };
+    const sheetTab = { [B]: 'basic', [T.systems.sheet]: 'systems', [T.scope.sheet]: 'scope' };
+    for (const [sheet, defs] of Object.entries(tpl.fields)) {
+      for (const [ref, v] of Object.entries(state.cells[sheet] || {})) {
+        const def = defs[ref];
+        if (!def || !v) continue;
+        tooLong(sheetTab[sheet], `${sheet}!${ref}`, v);
+        if (def.type === 'list' && !(sheet === B && (ref === 'C16' || ref === 'C26')) && !inOptions(v, def.options)) add('warn', sheetTab[sheet], ...badOption(`${sheet}!${ref}`, v));
+      }
+    }
     const A = T.basic.auditors, ac = tpl.auditorCols.map(c => c.col);
     const filled = A.rows.filter(r => ac.some(c => g(c + r)));
     if (!filled.length) add('error', 'basic', 'ยังไม่มีรายชื่อผู้ตรวจสอบ');
@@ -1333,8 +1587,12 @@
     for (const sh of tpl.ctlSheets) {
       const p = sheetProgress(sh, col);
       if (p.done < p.total) add('warn', 'controls', `${sh.short}: ยังไม่ประเมิน ${p.total - p.done} จาก ${p.total} ข้อ${col ? ' (ในระดับ RLA)' : ''}`);
-      if (col) blankOutside += sh.controls.filter(c => !c.fixed && !c.appl[col] && !getVal(c.sheet, c.cell)).length;
+      if (col) blankOutside += sh.controls.filter(c => !c.fixed && !c.appl[col] && !getVal(c.sheet, c.cell) && !badOf(c)).length;
     }
+    const wrong = tpl.controls.filter(c => badOf(c));
+    if (wrong.length) add('error', 'controls', `ผลประเมิน ${wrong.length} ข้อไม่ตรงตัวเลือกของแบบฟอร์ม จึงยังไม่นับว่าประเมิน: ${idList(wrong.map(c => `${c.id} = "${trunc(badOf(c), 30)}"`), 15)} — เลือกผลใหม่ (ถ้ายังไม่เลือก ช่องใน Excel จะว่าง)`, { imp: true, ask: true });
+    const bareNa = col ? tpl.controls.filter(c => !c.fixed && c.appl[col] && ctlValue(c) === 'N/A' && !hasNote(c.id)) : [];
+    if (bareNa.length) add('warn', 'controls', `มี ${bareNa.length} ข้อที่เข้าข่ายตามระดับ RLA "${g('C26')}" แต่เป็น N/A โดยไม่มีบันทึกของผู้ตรวจ: ${idList(bareNa.map(c => c.id), 15)} — ตรวจว่าไม่ได้ค้างจากระดับเดิม หรือใส่เหตุผลในบันทึก`);
     if (blankOutside) add('info', 'controls', `มี ${blankOutside} ข้อนอกระดับ RLA ที่ยังว่าง — sheet ของแบบฟอร์มจะขึ้น "ยังไม่ได้บันทึกผล" สำหรับข้อเหล่านี้ (ใช้ปุ่ม "ใส่ N/A ข้อนอกระดับ RLA" ได้ถ้าต้องการ)`);
 
     // consistency
@@ -1355,13 +1613,25 @@
       if (!f.G) miss.push('แผนแก้ไข');
       if (!f.H) miss.push('วันที่แล้วเสร็จ');
       if (miss.length) add('error', 'findings', `${n}: ยังไม่ได้กรอก ${miss.join(', ')}`);
-      if (beYear(f.H)) add('error', 'findings', `${n}: กำหนดเสร็จปี ${f.H.slice(0, 4)} ดูเหมือนเป็นปี พ.ศ. — แบบฟอร์มใช้ปี ค.ศ.`);
+      const okH = okDate(f.H, 'month');
+      if (f.H && !okH) add('error', 'findings', ...badDate(`${n} วันที่แล้วเสร็จ`, f.H, 'เดือน/ปี'));
+      for (const [k, name] of [['B', 'หมวด'], ['D', 'หัวข้อ'], ['F', 'ระดับความสำคัญ']]) if (f[k] && !inOptions(f[k], tpl.findColByKey[k].options)) add('error', 'findings', ...badOption(`${n} ${name}`, f[k]));
+      for (const [k, name] of [['C', 'control ID'], ['E', 'ข้อตรวจพบ'], ['G', 'แผนแก้ไข'], ['I', 'หมายเหตุ']]) tooLong('findings', `${n} ${name}`, f[k]);
+      if (okH && beYear(f.H)) add('error', 'findings', `${n}: กำหนดเสร็จปี ${f.H.slice(0, 4)} ดูเหมือนเป็นปี พ.ศ. — แบบฟอร์มใช้ปี ค.ศ.`);
       const bad = ids.filter(id => !tpl.controlsById[id]);
       if (bad.length) add('error', 'findings', `${n}: ไม่พบ control ID ${bad.join(', ')}`);
       const okRated = ids.filter(id => tpl.controlsById[id] && ['Yes', 'M3', 'M4', 'M5'].includes(ctlValue(tpl.controlsById[id])));
       if (okRated.length) add('warn', 'findings', `${n}: อ้างถึง control ที่ประเมินผ่าน (${okRated.map(id => id + '=' + ctlValue(tpl.controlsById[id])).join(', ')}) — ตรวจความสอดคล้อง`);
       if (f.B && ids[0] && tpl.controlsById[ids[0]] && f.B !== domainFor(ids[0])) add('warn', 'findings', `${n}: หมวด "${f.B}" ไม่ตรงกับ control ${ids[0]}`);
     });
+
+    // Finding ปีก่อน (ข้อมูลอ้างอิง) — ไม่กระทบไฟล์ที่นำส่ง จึงไม่เป็นข้อที่ต้องแก้
+    if (state.prior) for (const f of state.prior.findings) {
+      const ids = parseIds(f.C), n = `Finding ปี ${state.prior.year} (${ids.join(', ') || 'ไม่มี control ID'})`;
+      if (!f.follow) add('info', 'findings', `${n}: ยังไม่ได้ลงผลติดตาม`);
+      else if (f.follow !== 'verified' && !ids.some(id => referenced.has(id))) add('warn', 'findings', `${n}: ลงผลว่า "${Prior.FOLLOW[f.follow]}" แต่ยังไม่มี Finding ของปีนี้ที่ control เดียวกัน`);
+      else if (f.follow === 'verified' && !clean(f.evidence)) add('info', 'findings', `${n}: ยืนยันว่าแก้แล้ว แต่ยังไม่ได้ระบุหลักฐาน`);
+    }
     return out;
   }
 
@@ -1421,12 +1691,18 @@
   }
 
   /** โหลดแบบฟอร์มจาก ArrayBuffer — ใช้ร่วมกันทั้งไฟล์ที่ผู้ใช้เลือกและแบบฟอร์มที่ฝังไว้ */
+  /** สรุปค่าที่อ่านไม่ได้หรือไม่ตรงตัวเลือกหลังเปิดไฟล์ — รายละเอียดค้างอยู่ในแท็บตรวจความครบถ้วนจนกว่าจะแก้ */
+  function tellImport() {
+    const n = validate().filter(i => i.imp).length;
+    if (n) toast(`ไฟล์นี้มีค่าที่อ่านไม่ได้หรือไม่ตรงตัวเลือกของแบบฟอร์ม (${n} รายการ) — แอปเก็บค่าเดิมไว้ให้ตรวจ`, 'error', { label: 'ดูรายการ', fn: () => go('check') }, 15000);
+  }
   async function loadTemplateBuffer(buf, name, source, quiet = false) {
     const hex = await sha256Hex(buf);
     const newWb = await XL.open(buf);
     const newTpl = await parseTemplate(newWb);
     const st = await readExistingValues(newWb, newTpl);
     const revision = await detectRevision(newWb);
+    dropDraft();
     wb = newWb; tpl = newTpl; tplFileName = name; tplSource = source; adoptState(st); mergeUndo = null; dirty = false; ctlSheet = null; lastCtlSheet = null;
     seedVisited();
     tplMeta = { sha256: hex, meta: newWb.meta || {}, revision, size: buf.byteLength };
@@ -1437,6 +1713,7 @@
       const filledCount = Object.values(st.cells).reduce((n, o) => n + Object.keys(o).length, 0);
       toast(`โหลดแบบฟอร์มแล้ว — ${tpl.controls.length} controls${source === 'file' && filledCount ? `, พบค่าที่กรอกไว้ ${filledCount} ช่อง, Finding ${st.findings.length} ข้อ` : ''}`);
     }
+    if (source === 'file') tellImport();
   }
   function confirmReplace() {
     return !(tpl && (dirty || hasData())) || confirm('ข้อมูลที่กรอกอยู่ทั้งหมดจะถูกแทนที่ — ถ้ายังไม่ได้บันทึกงาน (JSON) ข้อมูลจะหาย ดำเนินการต่อ?');
@@ -1497,7 +1774,7 @@
     // ไม่นับ C26 ที่ยังเป็นค่าเริ่มต้นของแบบฟอร์ม (ไม่ใช่ข้อมูลที่ผู้ใช้กรอก)
     const n = Object.entries(state.cells).reduce((sum, [sh, o]) =>
       sum + Object.keys(o).filter(ref => !(sh === T.basic.sheet && ref === 'C26' && o[ref] === T.rlaDefault)).length, 0);
-    return n || state.findings.length || Object.keys(state.notes).length || scopeInfo().types.length;
+    return n || state.findings.length || Object.keys(state.notes).length || scopeInfo().types.length || !!state.prior;
   }
 
   // ---------------- tab: reports (Phase 2) ----------------
@@ -1510,6 +1787,7 @@
       h, T, tpl, state, getVal, ctlValue, parseIds,
       settings: { asOf: rs.asOf || todayISO(), includeNotes: !!rs.includeNotes },
       score: Scoring.compute(tpl.controls, ctlValue, getVal(T.basic.sheet, 'C26')),
+      applies: c => isApplicable(c, companyCol()), rla: getVal(T.basic.sheet, 'C26'),
       daily: { day: dailyDay || todayISO(), detail: dailyDetail, log: state.log, applies: c => isApplicable(c, companyCol()) },
     };
   }
@@ -1525,6 +1803,7 @@
     toast(ok ? 'คัดลอกสรุปแล้ว — วางในแชทหรืออีเมลได้เลย' : 'เบราว์เซอร์ไม่อนุญาตให้คัดลอก', ok ? 'info' : 'error');
   }
   function renderReports() {
+    if (reportKind === 'compare' && !state.prior) reportKind = 'summary';
     const rs = state.report || (state.report = freshReportSettings());
     const setRs = (k, v) => { rs[k] = v; markDirty(); drawPreview(); };
     const preview = h('div', { class: 'paper-wrap' });
@@ -1537,7 +1816,7 @@
       const rep = Reports.build(reportKind, reportCtx());
       preview.replaceChildren(h('div', { class: 'paper ' + rep.orientation }, rep.el));
     }
-    const kindBtns = h('div', { class: 'seg' }, Object.entries(Reports.KINDS).map(([k, m]) =>
+    const kindBtns = h('div', { class: 'seg' }, Object.entries(Reports.KINDS).filter(([k]) => k !== 'compare' || state.prior).map(([k, m]) =>
       h('button', { class: k === reportKind ? 'active' : '', onclick: e => { reportKind = k; kindBtns.querySelectorAll('button').forEach(b => b.classList.remove('active')); e.target.classList.add('active'); drawPreview(); } }, m.title)));
     drawPreview();
     return h('section', { class: 'page' },
@@ -1590,15 +1869,17 @@
 
   function saveJson() {
     if (!tpl) return;
+    keepDraft();
+    const bad = Object.fromEntries(tpl.controls.filter(c => badOf(c)).map(c => [c.id, badOf(c)]));
     const payload = {
       app: T.appId, schemaVersion: SCHEMA_VERSION, formVersion: tpl.version,
       savedAt: new Date().toISOString(),
       note: 'ไฟล์นี้มีข้อมูลการตรวจสอบ — เก็บตามนโยบายข้อมูลลับของบริษัท',
-      cells: state.cells, findings: state.findings, notes: state.notes, report: state.report, scope: scopeInfo(), log: state.log,
+      cells: state.cells, findings: state.findings, notes: state.notes, report: state.report, scope: scopeInfo(), log: state.log, prior: state.prior || undefined, bad: Object.keys(bad).length ? bad : undefined,
     };
     download(new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' }), `ITAudit2569_work_${stamp()}.json`);
     dirty = false; updateHeader();
-    toast('บันทึกงาน (JSON) แล้ว');
+    toast(state.prior ? `บันทึกงาน (JSON) แล้ว — ไฟล์นี้มีผลตรวจปี ${state.prior.year} ด้วย ระวังตอนส่งต่อ` : 'บันทึกงาน (JSON) แล้ว');
   }
 
   /** ตรวจรูปร่างและชนิดข้อมูลของ JSON ที่โหลด (ไฟล์อาจถูกแก้ด้วยมือ) — เก็บเฉพาะสิ่งที่แอปรู้จัก และแปลงค่าเป็นข้อความ */
@@ -1632,27 +1913,23 @@
       if (o.evidence && !isObj(o.evidence)) n.evidence = str(o.evidence);
       if (Object.keys(n).length) notes[id] = n;
     }
+    const bad = {};
+    for (const c of tpl.controls) if (!c.fixed && isObj(data.bad) && typeof data.bad[c.id] === 'string' && clean(data.bad[c.id])) bad[c.id] = clean(data.bad[c.id]);
     const r = isObj(data.report) ? data.report : {};
     const report = { docCode: isObj(r.docCode) ? '' : str(r.docCode), reportRef: isObj(r.reportRef) ? '' : str(r.reportRef), asOf: /^\d{4}-\d{2}-\d{2}$/.test(str(r.asOf)) ? str(r.asOf) : '', includeNotes: r.includeNotes === true };
     const sc = isObj(data.scope) ? data.scope : {};
     const strList = a => [...new Set((Array.isArray(a) ? a : []).filter(x => typeof x === 'string'))];
     const scope = { types: strList(sc.types), auto: strList(sc.auto), reasons: {} };
     for (const [k, v] of Object.entries(isObj(sc.reasons) ? sc.reasons : {})) if (!badKey(k) && typeof v === 'string' && v) scope.reasons[k] = v;
-    return { cells, findings, notes, report, scope, log: Merge.sanitizeLog(data.log) };
+    return { cells, findings, notes, report, scope, log: Merge.sanitizeLog(data.log), prior: Prior.sanitize(data.prior, tpl), bad };
   }
 
   /** แปลงข้อมูลจาก JSON เป็นงานที่ใช้ได้ — ใช้ร่วมกันทั้งการโหลดและการรวมงาน */
   function readWork(data) {
     const st = sanitizeLoaded(data);
     st.scope.types = st.scope.types.filter(n => tpl.scopeTypes.some(t => t.name === n));
-    // ผลประเมินของ control ต้องเป็นค่าที่แบบฟอร์มรับเท่านั้น (ค่าอื่นจาก JSON ที่ถูกแก้ด้วยมือจะถูกทิ้ง)
-    let dropped = 0;
-    for (const c of tpl.controls) {
-      const v = st.cells[c.sheet] && st.cells[c.sheet][c.cell];
-      const ok = c.type === 'Maturity' ? ['M1', 'M2', 'M3', 'M4', 'M5', 'N/A'] : ['Yes', 'Partial', 'No', 'N/A'];
-      if (v !== undefined && (c.fixed || !ok.includes(v))) { delete st.cells[c.sheet][c.cell]; dropped++; }
-    }
-    return { st, dropped };
+    const { ids, fixed } = tidy(st, tpl); // ids = ผลประเมินที่ไม่ตรงตัวเลือก, fixed = ค่าในข้อที่แบบฟอร์มล็อกไว้ (ไม่รับ)
+    return { st, ids, fixed };
   }
   async function loadJsonFile(file) {
     try {
@@ -1663,9 +1940,11 @@
       if (!tpl) await loadTemplateBuffer(await embeddedBuffer(), EMBEDDED_TEMPLATE.fileName, 'embedded', true);
       if (data.formVersion && tpl.version && data.formVersion !== tpl.version) toast(`คำเตือน: JSON บันทึกจากแบบฟอร์ม "${data.formVersion}" แต่ไฟล์ที่โหลดอยู่คือ "${tpl.version}"`, 'error');
       if (Number(data.schemaVersion) > SCHEMA_VERSION) toast('คำเตือน: ไฟล์ JSON นี้บันทึกจากเครื่องมือเวอร์ชันใหม่กว่า — ข้อมูลบางส่วนอาจไม่ถูกอ่าน', 'error');
-      const { st, dropped } = readWork(data);
+      const { st, ids, fixed } = readWork(data);
+      dropDraft();
       adoptState(st); mergeUndo = null;
-      if (dropped) toast(`ข้ามผลประเมิน ${dropped} ข้อใน JSON ที่ไม่ใช่ค่าที่แบบฟอร์มรับ`, 'error');
+      if (ids.length + fixed) toast(`ข้ามผลประเมิน ${ids.length + fixed} ข้อใน JSON ที่ไม่ใช่ค่าที่แบบฟอร์มรับ`, 'error');
+      tellImport();
       if (state.findings.length > T.findings.rows.length) toast(`คำเตือน: JSON มี Finding ${state.findings.length} ข้อ เกินที่แบบฟอร์มรองรับ (${T.findings.rows.length})`, 'error');
       seedVisited();
       dirty = false;
@@ -1687,8 +1966,8 @@
           const data = JSON.parse(await file.text());
           if (data.app !== T.appId) throw new Error('ไม่ใช่ไฟล์งาน (JSON) ของเครื่องมือนี้');
           if (data.formVersion && tpl.version && data.formVersion !== tpl.version) throw new Error(`บันทึกจากแบบฟอร์ม "${data.formVersion}" ซึ่งคนละรอบกับงานหลัก`);
-          const { st, dropped } = readWork(data);
-          if (dropped) problems.push(`${file.name}: ข้ามผลประเมิน ${dropped} ข้อที่ไม่ใช่ค่าที่แบบฟอร์มรับ`);
+          const { st, ids, fixed } = readWork(data);
+          if (ids.length + fixed) problems.push(`${file.name}: ข้ามผลประเมิน ${ids.length + fixed} ข้อที่ไม่ใช่ค่าที่แบบฟอร์มรับ${ids.length ? ` (${idList(ids)})` : ''}`);
           if (Merge.aheadOf(st.log, new Date().toISOString())) problems.push(`${file.name}: เวลาที่แก้ล้ำหน้ากว่าเครื่องนี้ — นาฬิกาของเครื่องอาจตั้งไม่ตรง ตรวจรายการ "เปลี่ยน" ให้ละเอียด`);
           if (!Object.keys(st.log.c).length && !Object.keys(st.log.f).length) problems.push(`${file.name}: ไม่มีเวลาที่แก้ (บันทึกจากรุ่นก่อน v2.4.0 หรือยังไม่ได้ประเมิน) — ถ้าค่าต่างจากงานหลัก แอปจะให้เลือกเอง`);
           let name = file.name;
@@ -1730,11 +2009,12 @@
     for (const s of leadSheets()) { if (src.cells[s]) target.cells[s] = src.cells[s]; else delete target.cells[s]; }
     target.scope = src.scope; target.report = src.report;
   }
-  function applyMerge(rows, leadFrom) {
+  function applyMerge(rows, leadFrom, prior) {
     const before = Merge.clone(state);
     const res = Merge.apply({ state, log: state.log }, rows, tpl, new Date().toISOString());
     res.state.log = res.log;
     if (leadFrom) takeLead(res.state, leadFrom);
+    if (prior) res.state.prior = prior;
     adoptState(res.state);
     mergeUndo = before;
     seedVisited();
@@ -1775,7 +2055,13 @@
       if (files.concat(lead.main).some(x => x.info.filled > lead.pick.info.filled)) msgs.push('ชุดที่เลือกกรอกน้อยกว่าอีกชุดหนึ่ง');
       leadWarn.replaceChildren(...msgs.map(m => h('p', { class: 'warn-text small' }, '⚠ ' + m)));
     }
-    const idle = () => !act.some(r => r.kind !== 'keep') && lead.pick === lead.main;
+    const pr = Prior.planMerge(state.prior, works), priorNews = !!pr && !!(pr.from || pr.updated);
+    const usePrior = () => priorNews && pr.on;
+    const priorEl = !pr || !(priorNews || pr.conflicts.length) ? null : h('div', { class: 'mg-lead mg-prior' },
+      priorNews ? h('label', {}, h('input', { type: 'checkbox', checked: true, onchange: e => { pr.on = e.target.checked; refresh(); } }),
+        h('strong', {}, pr.from ? `นำผลปี ${pr.year} จาก ${pr.from} เข้ามาเป็นข้อมูลอ้างอิง` : `อัปเดตผลติดตาม Finding ปี ${pr.year} ${pr.updated} ข้อ`)) : null,
+      pr.conflicts.length ? h('p', { class: 'warn-text small' }, `⚠ ${pr.conflicts.join(', ')} อ้างอิงผลปีก่อนคนละชุดกับ${pr.from ? ' ' + pr.from : 'งานหลัก'} — ไม่นำเข้าส่วนนั้น`) : null);
+    const idle = () => !act.some(r => r.kind !== 'keep') && lead.pick === lead.main && !priorNews;
     const countEl = h('span', { class: 'muted' });
     const okBtn = h('button', { class: 'btn primary' }, 'ยืนยันการรวม');
 
@@ -1796,7 +2082,7 @@
       const over = fin.size > T.findings.rows.length;
       errBox.textContent = over ? `รวมแล้วมี Finding ${fin.size} ข้อ เกินที่แบบฟอร์มรองรับ (${T.findings.rows.length}) — ติ๊กบางข้อออกก่อน` : '';
       const n = act.filter(r => r.on).length;
-      countEl.textContent = `นำเข้า ${n} รายการ${lead.pick !== lead.main ? ' + แท็บ 1–3' : ''}`;
+      countEl.textContent = `นำเข้า ${n} รายการ${lead.pick !== lead.main ? ' + แท็บ 1–3' : ''}${usePrior() ? ' + ผลปีก่อน' : ''}`;
       okBtn.disabled = over || (idle() && !act.some(r => r.on));
       paintLead(); paintSheets();
       nothing.replaceChildren(...(idle() ? [h('p', { class: works.length ? 'ok-text' : 'warn-text' }, works.length ? '✓ ไม่มีรายการใหม่ — งานหลักเป็นปัจจุบันแล้ว' : 'ไม่มีไฟล์ที่รวมได้')] : []));
@@ -1858,10 +2144,10 @@
       h('div', { class: 'mg-body' },
         h('p', { class: 'hint' }, 'ผลประเมิน, บันทึกผู้ตรวจ และ Finding ใช้ของที่แก้ล่าสุดทีละรายการ'),
         problems.length ? h('div', { class: 'issues' }, h('strong', {}, 'ข้อควรทราบ'), h('ul', {}, problems.map(p => h('li', {}, p)))) : null,
-        leadBox, sheetBox, nothing,
+        leadBox, priorEl, sheetBox, nothing,
         sections),
       h('footer', {}, errBox, countEl, h('button', { class: 'btn', onclick: () => dlg.close() }, 'ยกเลิก'), okBtn));
-    okBtn.addEventListener('click', () => { dlg.close(); applyMerge(rows, lead.pick.state); });
+    okBtn.addEventListener('click', () => { dlg.close(); applyMerge(rows, lead.pick.state, usePrior() ? pr.result : null); });
     dlg.addEventListener('close', () => dlg.remove());
     document.body.append(dlg);
     refresh();
@@ -1875,7 +2161,7 @@
       for (const [ref, def] of Object.entries(defs)) {
         const raw = getVal(sheet, ref);
         let v = raw === '' ? null : raw;
-        if (v !== null && def.type === 'date') v = XL.isoToSerial(v);
+        if (v !== null && def.type === 'date' && okDate(v, 'date')) v = XL.isoToSerial(v); // อ่านไม่ได้ → เขียนค่าเดิมกลับ ไม่ทับด้วยค่าว่าง
         else if (v !== null && def.type === 'taxid' && /^\d{12,13}$/.test(v)) v = Number(v);
         put(sheet, ref, v);
       }
@@ -1886,7 +2172,7 @@
       const f = state.findings[i];
       for (const c of F.cols) {
         let v = f ? (f[c.key] || null) : null;
-        if (v !== null && c.type === 'month') v = XL.isoToSerial(v);
+        if (v !== null && c.type === 'month' && okDate(v, 'month')) v = XL.isoToSerial(v);
         if (v !== null && c.type === 'ids') v = parseIds(v).join(', ');
         put(F.sheet, c.col + r, v);
       }
@@ -1899,7 +2185,10 @@
 
   async function exportXlsx() {
     if (!wb) return;
+    keepDraft();
     if (state.findings.length > T.findings.rows.length) { toast(`Finding เกิน ${T.findings.rows.length} ข้อ`, 'error'); return; }
+    const ask = validate().filter(i => i.ask).map(i => '• ' + trunc(i.msg, 170));
+    if (ask.length && !confirm(`มี ${ask.length} เรื่องที่ควรแก้ก่อน Export\n\n${ask.slice(0, 6).join('\n')}${ask.length > 6 ? `\n• และอีก ${ask.length - 6} เรื่อง` : ''}\n\nกด "ตกลง" เพื่อ Export ต่อ หรือ "ยกเลิก" เพื่อกลับไปดูรายการ`)) { go('check'); return; }
     try {
       const { blob, skipped } = await XL.build(wb, buildUpdates());
       download(blob, `ITAudit2569_filled_${stamp()}.xlsx`);
