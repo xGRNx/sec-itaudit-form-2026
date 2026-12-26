@@ -161,7 +161,7 @@ const TEMPLATE = {
   rlaToCol: { 'สูง': 'H', 'ปานกลาง': 'M', 'ต่ำ': 'L', 'ผู้ประกอบธุรกิจขนาดเล็ก': 'S' },
 
   // กติกาวันที่ตาม data validation ในแบบฟอร์ม
-  dateRules: { min: '2026-01-01', auditEndMax: '2027-04-01' },
+  dateRules: { min: '2026-01-01', auditEndMax: '2027-04-01', boardMax: '2028-01-01' },
 };
 
 function range(a, b) { const r = []; for (let i = a; i <= b; i++) r.push(i); return r; }

@@ -385,3 +385,11 @@ body.drawer-open #toasts { right: auto; left: 16px; }
 .prior-item .chips { margin-top: 0; }
 .prior-item > .btn { margin-top: 10px; }
 .mg-lead label input[type=checkbox] { width: auto; min-width: 0; }
+
+/* จอแคบ: ปุ่มท้ายหน้าขึ้นบรรทัดใหม่ และช่องในตารางระบบ IT หดได้ */
+@media (max-width: 860px) { .controls-page + .pager { margin-left: 0; } }
+@media (max-width: 480px) { .pager { flex-wrap: wrap; } .pager .btn { max-width: 100%; } .grid-table.sys input, .grid-table.sys select { min-width: 0; } }
+
+/* โลโก้บนแถบบน */
+.topbar img { flex: none; border-radius: 8px; }
+@media (max-width: 480px) { .topbar .brand { flex: 1 1 calc(100% - 56px); min-width: 0; } }
